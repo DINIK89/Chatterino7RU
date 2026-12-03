@@ -8,6 +8,7 @@
 #include "common/QLogging.hpp"
 #include "debug/AssertInGuiThread.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/vk/VkChatServer.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "util/Backup.hpp"
 #include "util/MultiChannel.hpp"
@@ -224,6 +225,8 @@ IndirectChannel SplitDescriptor::decodeChannel() const
                                         .userID = this->kickUserID,
                                         .channelID = this->kickChannelID,
                                     });
+        case Channel::Type::VkVideo:
+            return getApp()->getVkChatServer()->getOrCreate(this->channelName_);
         case Channel::Type::Multi: {
             QVarLengthArray<MultiChannel::Spec, 4> specs;
             for (const auto &child : this->children)
@@ -254,6 +257,7 @@ void SplitDescriptor::setChannel(const IndirectChannel &chan)
     {
         case Channel::Type::Twitch:
         case Channel::Type::Misc:
+        case Channel::Type::VkVideo:
             this->channelName_ = chan.get()->getName();
             break;
 

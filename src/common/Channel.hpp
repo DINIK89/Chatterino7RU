@@ -59,6 +59,7 @@ public:
         /// TwitchEnd
         TwitchEnd,
         Kick,
+        VkVideo,
         /// Misc
         Misc,
         Multi,
@@ -242,6 +243,8 @@ constexpr std::optional<std::string_view> qmagicenumSerializedName(
             return "misc";
         case Type::Kick:
             return "kick";
+        case Type::VkVideo:
+            return "vk";
         case Type::Multi:
             return "multi";
 

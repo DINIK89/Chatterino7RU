@@ -320,6 +320,14 @@ public:
         return nullptr;
     }
 
+    VkChatServer *getVkChatServer() override
+    {
+        assert(false &&
+               "EmptyApplication::getVkChatServer was called without "
+               "being initialized");
+        return nullptr;
+    }
+
     QTemporaryDir settingsDir;
     Args args_;
     Modes modes_{args_};

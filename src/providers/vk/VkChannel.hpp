@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "common/Channel.hpp"
+
+#include <QString>
+#include <QTimer>
+
+#include <cstdint>
+#include <memory>
+
+class QJsonObject;
+
+namespace chatterino {
+
+/// A channel on VK Video Live (live.vkvideo.ru).
+///
+/// Chat is read anonymously through the Centrifugo websocket the site itself
+/// uses (`pubsub.live.vkvideo.ru`).
+class VkChannel : public Channel
+{
+public:
+    explicit VkChannel(const QString &name);
+    ~VkChannel() override;
+
+    VkChannel(const VkChannel &) = delete;
+    VkChannel &operator=(const VkChannel &) = delete;
+
+    /// Resolve the channel and connect to chat.
+    void initialize();
+
+    const QString &getDisplayName() const override
+    {
+        return this->displayName_;
+    }
+
+    bool canSendMessage() const override;
+    void sendMessage(const QString &message) override;
+    bool canReconnect() const override;
+    void reconnect() override;
+
+    std::shared_ptr<VkChannel> sharedFromThis();
+    std::weak_ptr<VkChannel> weakFromThis();
+
+    // Called from the websocket listener (GUI thread).
+    void onWsOpen(uint64_t generation);
+    void onWsText(uint64_t generation, const QByteArray &data);
+    void onWsClosed(uint64_t generation);
+
+private:
+    void resolveChannel();
+    void fetchTokenAndConnect();
+    void openSocket(const QString &token);
+    void scheduleReconnect();
+    void handleFrame(const QByteArray &frame);
+    void handlePush(const QJsonObject &push);
+
+    QString displayName_;
+    uint64_t ownerID_ = 0;
+
+    uint64_t generation_ = 0;
+    QString token_;
+    bool connecting_ = false;
+    bool stopped_ = false;
+
+    struct Socket;
+    std::unique_ptr<Socket> socket_;
+    QTimer reconnectTimer_;
+};
+
+}  // namespace chatterino

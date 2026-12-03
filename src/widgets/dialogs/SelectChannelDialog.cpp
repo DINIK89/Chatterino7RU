@@ -7,6 +7,7 @@
 #include "Application.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/vk/VkChatServer.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Theme.hpp"
@@ -314,6 +315,25 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
 
         ui.notebook->addPage(ui.kickPage, "Kick");
     }
+    // VK Video Live
+    {
+        ui.vkPage = new QWidget;
+        auto *layout = new QVBoxLayout(ui.vkPage);
+
+        auto *vkLabel = new QLabel(
+            "Join a VK Video Live channel by its name (the part after "
+            "live.vkvideo.ru/).<br>Read-only chat for now.");
+        vkLabel->setWordWrap(true);
+        layout->addWidget(vkLabel);
+
+        ui.vkName = new QLineEdit();
+        ui.vkName->setPlaceholderText("Channel name");
+        layout->addWidget(ui.vkName);
+
+        layout->addStretch(1);
+
+        ui.notebook->addPage(ui.vkPage, "VK");
+    }
     // Multi
     {
         ui.multiPage = new QWidget;
@@ -457,6 +477,12 @@ void SelectChannelDialog::setSelectedChannel(
             this->ui_.notebook->select(this->ui_.kickPage);
         }
         break;
+        case Channel::Type::VkVideo: {
+            this->ui_.vkName->setText(channel->getName());
+            this->ui_.vkName->selectAll();
+            this->ui_.notebook->select(this->ui_.vkPage);
+        }
+        break;
         case Channel::Type::Multi: {
             const auto *mc = dynamic_cast<const MultiChannel *>(channel.get());
             if (mc)
@@ -495,6 +521,12 @@ IndirectChannel SelectChannelDialog::getSelectedChannel() const
     {
         return getApp()->getKickChatServer()->getOrCreate(
             this->ui_.kickName->text().trimmed());
+    }
+
+    if (this->ui_.notebook->isSelected(this->ui_.vkPage))
+    {
+        return getApp()->getVkChatServer()->getOrCreate(
+            this->ui_.vkName->text().trimmed());
     }
 
     if (this->ui_.notebook->isSelected(this->ui_.multiPage))

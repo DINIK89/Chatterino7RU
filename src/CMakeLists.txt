@@ -486,6 +486,11 @@ set(SOURCE_FILES
         providers/kick/ws/KickPusherManager.cpp
         providers/kick/ws/KickWebSocketCommon.cpp
 
+        providers/vk/VkChannel.cpp
+        providers/vk/VkChannel.hpp
+        providers/vk/VkChatServer.cpp
+        providers/vk/VkChatServer.hpp
+
         providers/links/LinkInfo.cpp
         providers/links/LinkInfo.hpp
         providers/links/LinkResolver.cpp
