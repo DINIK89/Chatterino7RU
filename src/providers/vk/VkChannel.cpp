@@ -448,7 +448,10 @@ void VkChannel::resolveChannel()
         return;
     }
 
-    NetworkRequest(API_BASE % u"/v1/blog/" % QUrl::toPercentEncoding(this->getName()))
+    const QUrl blogUrl(API_BASE + u"/v1/blog/"_s +
+                       QString::fromUtf8(
+                           QUrl::toPercentEncoding(this->getName())));
+    NetworkRequest(blogUrl)
         .onSuccess([weak = this->weakFromThis()](const NetworkResult &res) {
             auto self = weak.lock();
             if (!self)
@@ -555,7 +558,8 @@ void VkChannel::onWsOpen(uint64_t generation)
     QJsonObject subscribe{
         {"id"_L1, static_cast<int>(SUB_ID)},
         {"subscribe"_L1,
-         QJsonObject{{"channel"_L1, u"channel-chat:" % QString::number(this->ownerID_)}}},
+         QJsonObject{{"channel"_L1, QString(u"channel-chat:"_s +
+                                     QString::number(this->ownerID_))}}},
     };
     QByteArray data = QJsonDocument(connect).toJson(QJsonDocument::Compact);
     data.append('\n');
