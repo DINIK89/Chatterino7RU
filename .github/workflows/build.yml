@@ -187,7 +187,7 @@ jobs:
       matrix:
         include:
           # Windows
-          - os: windows-latest
+          - os: windows-2022
             qt-version: 6.12.0
             force-lto: true
             skip-artifact: false
@@ -323,7 +323,7 @@ jobs:
               -G Ninja `
               -DCMAKE_CXX_COMPILER=clang-cl `
               -DCMAKE_C_COMPILER=clang-cl `
-              -DCMAKE_RC_COMPILER=${{ env.C2_ARCH == 'arm' && 'llvm-rc' || 'rc' }} `
+              -DCMAKE_RC_COMPILER=llvm-rc `
               -DCMAKE_LINKER_TYPE=LLD `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
