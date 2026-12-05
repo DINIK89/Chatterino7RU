@@ -19,10 +19,12 @@
 #include <QEvent>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -327,13 +329,65 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
 
         auto *vkLabel = new QLabel(
             "Join a VK Video Live channel by its name (the part after "
-            "live.vkvideo.ru/).<br>Read-only chat for now.");
+            "live.vkvideo.ru/).");
         vkLabel->setWordWrap(true);
         layout->addWidget(vkLabel);
 
         ui.vkName = new QLineEdit();
         ui.vkName->setPlaceholderText("Channel name");
         layout->addWidget(ui.vkName);
+
+        // account login (needed to send messages)
+        auto &vkAuth = getApp()->getVkChatServer()->auth();
+        auto *loginLabel = new QLabel(
+            "<b>Login (to send messages)</b><br>Create an app at "
+            "<a href=\"https://dev.live.vkvideo.ru/apps\">"
+            "dev.live.vkvideo.ru/apps</a> with redirect URI<br><b>" +
+            VkAuth::redirectUri() +
+            "</b> and the chat message permission, then enter its data:");
+        loginLabel->setWordWrap(true);
+        loginLabel->setOpenExternalLinks(true);
+        layout->addWidget(loginLabel);
+
+        auto *idEdit = new QLineEdit(vkAuth.clientId());
+        idEdit->setPlaceholderText("Client ID");
+        layout->addWidget(idEdit);
+        auto *secretEdit = new QLineEdit(vkAuth.clientSecret());
+        secretEdit->setPlaceholderText("Client Secret");
+        secretEdit->setEchoMode(QLineEdit::Password);
+        layout->addWidget(secretEdit);
+
+        auto *status = new QLabel(vkAuth.isLoggedIn() ? "Logged in."
+                                                      : "Not logged in.");
+        status->setWordWrap(true);
+        layout->addWidget(status);
+
+        auto *buttons = new QHBoxLayout;
+        auto *loginButton = new QPushButton("Log in");
+        auto *logoutButton = new QPushButton("Log out");
+        buttons->addWidget(loginButton);
+        buttons->addWidget(logoutButton);
+        buttons->addStretch(1);
+        layout->addLayout(buttons);
+
+        QObject::connect(
+            loginButton, &QPushButton::clicked, this,
+            [idEdit, secretEdit, status = QPointer<QLabel>(status)] {
+                auto &auth = getApp()->getVkChatServer()->auth();
+                auth.setCredentials(idEdit->text(), secretEdit->text());
+                status->setText("Waiting for login in the browser...");
+                auth.login([status](bool, const QString &msg) {
+                    if (status)
+                    {
+                        status->setText(msg);
+                    }
+                });
+            });
+        QObject::connect(logoutButton, &QPushButton::clicked, this,
+                         [status = QPointer<QLabel>(status)] {
+                             getApp()->getVkChatServer()->auth().logout();
+                             status->setText("Not logged in.");
+                         });
 
         layout->addStretch(1);
 

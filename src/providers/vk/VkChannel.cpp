@@ -29,6 +29,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <array>
 
@@ -483,13 +484,112 @@ void VkChannel::initialize()
 
 bool VkChannel::canSendMessage() const
 {
-    return false;
+    return true;
 }
 
-void VkChannel::sendMessage(const QString & /* message */)
+bool VkChannel::isWritable() const
 {
-    this->addSystemMessage(
-        u"Sending messages to VK Video Live is not supported yet."_s);
+    return true;
+}
+
+void VkChannel::sendMessage(const QString &message)
+{
+    auto text = message.trimmed();
+    if (text.isEmpty())
+    {
+        return;
+    }
+
+    auto &auth = getApp()->getVkChatServer()->auth();
+    if (!auth.isLoggedIn())
+    {
+        this->addSystemMessage(
+            u"You are not logged in to VK Video. Open Change channel -> "
+            u"VK Video tab and press \"Log in\"."_s);
+        return;
+    }
+
+    // we need the id of the current stream to post a message
+    NetworkRequest(QUrl(API_BASE + u"/v1/blog/"_s +
+                        QString::fromUtf8(QUrl::toPercentEncoding(
+                            this->getName())) +
+                        u"/public_video_stream"_s))
+        .onSuccess([weak = this->weakFromThis(), text](const NetworkResult &res) {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            auto root = res.parseJson();
+            auto streamID = root.value("id"_L1).toString();
+            if (streamID.isEmpty() || !root.value("isOnline"_L1).toBool(true))
+            {
+                self->addSystemMessage(
+                    u"The channel is offline, can't send a message."_s);
+                return;
+            }
+            self->postMessage(text, streamID);
+        })
+        .onError([weak = this->weakFromThis()](const NetworkResult &res) {
+            if (auto self = weak.lock())
+            {
+                self->addSystemMessage(
+                    u"Can't send: channel is offline or unavailable (" %
+                    res.formatError() % u")."_s);
+            }
+        })
+        .execute();
+}
+
+void VkChannel::postMessage(const QString &text, const QString &streamID)
+{
+    auto &auth = getApp()->getVkChatServer()->auth();
+    auth.withToken([weak = this->weakFromThis(), text,
+                    streamID](std::optional<QString> token) {
+        auto self = weak.lock();
+        if (!self)
+        {
+            return;
+        }
+        if (!token)
+        {
+            self->addSystemMessage(
+                u"VK login expired. Log in again (Change channel -> VK Video)."_s);
+            return;
+        }
+
+        QUrl url(u"https://apidev.live.vkvideo.ru/v1/chat/message/send"_s);
+        QUrlQuery q;
+        q.addQueryItem(u"channel_url"_s, self->getName());
+        q.addQueryItem(u"stream_id"_s, streamID);
+        url.setQuery(q);
+
+        QJsonObject body{
+            {"parts"_L1,
+             QJsonArray{QJsonObject{
+                 {"text"_L1, QJsonObject{{"content"_L1, text}}},
+             }}},
+        };
+
+        NetworkRequest(url, NetworkRequestType::Post)
+            .header("Authorization", u"Bearer " + *token)
+            .json(body)
+            .onError([weak](const NetworkResult &res) {
+                auto self = weak.lock();
+                if (!self)
+                {
+                    return;
+                }
+                auto desc =
+                    res.parseJson().value("error_description"_L1).toString();
+                if (desc.isEmpty())
+                {
+                    desc = res.formatError();
+                }
+                self->addSystemMessage(u"Message was not sent: " + desc);
+            })
+            .execute();
+    });
 }
 
 bool VkChannel::canReconnect() const

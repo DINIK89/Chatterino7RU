@@ -38,6 +38,7 @@ public:
     }
 
     bool canSendMessage() const override;
+    bool isWritable() const override;
     void sendMessage(const QString &message) override;
     bool canReconnect() const override;
     void reconnect() override;
@@ -58,6 +59,7 @@ private:
     void handleFrame(const QByteArray &frame);
     void handlePush(const QJsonObject &push);
     bool markSeen(const QString &id);
+    void postMessage(const QString &text, const QString &streamID);
 
     QString displayName_;
     uint64_t ownerID_ = 0;

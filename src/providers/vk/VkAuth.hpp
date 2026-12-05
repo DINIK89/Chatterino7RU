@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <pajlada/settings/setting.hpp>
+#include <QObject>
+#include <QString>
+
+#include <functional>
+#include <optional>
+
+class QTcpServer;
+class QJsonObject;
+
+namespace chatterino {
+
+/// OAuth login for the official VK Video Live DevAPI
+/// (https://dev.live.vkvideo.ru/docs/main/authorization).
+///
+/// The user registers an app at https://dev.live.vkvideo.ru/apps with the
+/// redirect URI `http://localhost:47833/vk` and enters its Client ID and
+/// Secret once.
+class VkAuth : public QObject
+{
+public:
+    static constexpr int PORT = 47833;
+    static QString redirectUri();
+
+    VkAuth();
+    ~VkAuth() override;
+
+    bool isLoggedIn() const;
+    QString clientId() const;
+    QString clientSecret() const;
+    void setCredentials(const QString &clientId, const QString &secret);
+    void logout();
+
+    /// Opens the browser, waits for the redirect and stores the tokens.
+    /// `done` gets (success, message).
+    void login(std::function<void(bool, QString)> done);
+
+    /// Calls `cb` with a valid access token (refreshing if needed) or
+    /// std::nullopt.
+    void withToken(std::function<void(std::optional<QString>)> cb);
+
+private:
+    void exchange(const QByteArray &body,
+                  std::function<void(bool, QString)> done);
+    void storeTokens(const QJsonObject &obj);
+
+    pajlada::Settings::Setting<QString> clientId_{"/vk/clientId", ""};
+    pajlada::Settings::Setting<QString> clientSecret_{"/vk/clientSecret", ""};
+    pajlada::Settings::Setting<QString> accessToken_{"/vk/accessToken", ""};
+    pajlada::Settings::Setting<QString> refreshToken_{"/vk/refreshToken", ""};
+    pajlada::Settings::Setting<qint64> expiresAt_{"/vk/expiresAt", 0};
+
+    QTcpServer *server_ = nullptr;
+};
+
+}  // namespace chatterino
