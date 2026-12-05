@@ -4,6 +4,10 @@
 
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 
+#ifdef CHATTERINO_HAVE_WEBENGINE
+#    include "providers/vk/VkLoginDialog.hpp"
+#endif
+
 #include "Application.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "providers/kick/KickChatServer.hpp"
@@ -339,6 +343,19 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
 
         // account login (needed to send messages)
         auto &vkAuth = getApp()->getVkChatServer()->auth();
+#ifdef CHATTERINO_HAVE_WEBENGINE
+        auto *siteLogin = new QPushButton("Log in via live.vkvideo.ru site");
+        QObject::connect(siteLogin, &QPushButton::clicked, this, [this] {
+            VkLoginDialog dlg(this);
+            if (dlg.exec() == QDialog::Accepted && !dlg.token().isEmpty())
+            {
+                getApp()->getVkChatServer()->auth().setManualToken(
+                    dlg.token());
+            }
+        });
+        layout->addWidget(siteLogin);
+#endif
+
         auto *tokenLabel = new QLabel(
             "<b>Option 1: token from the site (no app needed)</b><br>Log in "
             "at live.vkvideo.ru, press F12 -> Network, send a chat message, "

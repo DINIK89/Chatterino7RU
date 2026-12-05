@@ -249,8 +249,8 @@ jobs:
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           cache: true
-          cache-key-prefix: ${{ runner.os }}-QtCache-${{ matrix.qt-version }}-v2
-          modules: qtimageformats
+          cache-key-prefix: ${{ runner.os }}-QtCache-${{ matrix.qt-version }}-${{ matrix.os }}-v3
+          modules: ${{ case(matrix.os == 'windows-2022', 'qtimageformats qtwebengine qtwebchannel qtpositioning', 'qtimageformats') }}
           version: ${{ matrix.qt-version }}
           # https://github.com/miurahr/aqtinstall/pull/1052
           aqtsource: git+https://github.com/pzhlkj6612/forked-aqtinstall@7b60b0f64e2fdd28552d7603e9831b027172afb0

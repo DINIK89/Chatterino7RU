@@ -1106,6 +1106,15 @@ elseif(DEFINED RapidJSON_SOURCE_DIR)
     target_include_directories(${LIBRARY_PROJECT} SYSTEM PUBLIC ${RapidJSON_SOURCE_DIR}/include)
 endif()
 
+if(Qt${MAJOR_QT_VERSION}WebEngineWidgets_FOUND)
+    target_sources(${LIBRARY_PROJECT} PRIVATE
+        providers/vk/VkLoginDialog.cpp
+        providers/vk/VkLoginDialog.hpp
+    )
+    target_link_libraries(${LIBRARY_PROJECT} PUBLIC Qt${MAJOR_QT_VERSION}::WebEngineWidgets)
+    target_compile_definitions(${LIBRARY_PROJECT} PUBLIC CHATTERINO_HAVE_WEBENGINE)
+endif()
+
 target_link_libraries(${LIBRARY_PROJECT}
         PUBLIC
         Qt${MAJOR_QT_VERSION}::Core

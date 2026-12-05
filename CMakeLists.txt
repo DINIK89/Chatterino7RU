@@ -157,6 +157,11 @@ find_package(Qt${MAJOR_QT_VERSION} REQUIRED
     Concurrent
 )
 
+find_package(Qt${MAJOR_QT_VERSION} COMPONENTS WebEngineWidgets QUIET)
+if(Qt${MAJOR_QT_VERSION}WebEngineWidgets_FOUND)
+    message(STATUS "QtWebEngine found: VK login window enabled")
+endif()
+
 find_package(Qt${MAJOR_QT_VERSION} COMPONENTS WidgetsPrivate)
 find_package(Qt${MAJOR_QT_VERSION} COMPONENTS NetworkPrivate)
 if(CHATTERINO_ALLOW_PRIVATE_QT_API)
