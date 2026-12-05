@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "util/RapidJsonSerializeQString.hpp"
+
 #include <pajlada/settings/setting.hpp>
 #include <QObject>
 #include <QString>

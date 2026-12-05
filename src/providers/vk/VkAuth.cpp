@@ -3,6 +3,7 @@
 #include "providers/vk/VkAuth.hpp"
 
 #include "common/network/NetworkRequest.hpp"
+#include "util/RapidJsonSerializeQString.hpp"
 #include "common/network/NetworkResult.hpp"
 #include "common/QLogging.hpp"
 
