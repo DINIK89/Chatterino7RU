@@ -74,7 +74,7 @@ EmotePtr getKickBadge()
 EmotePtr getVkBadge()
 {
     static EmotePtr ptr = std::make_shared<const Emote>(Emote{
-        .name = {u"VK"_s},
+        .name = {u"VK Video"_s},
         .images =
             ImageSet{
                 Image::fromUrl({u":/badges/platform-vk-18.webp"_s}, 1.0,

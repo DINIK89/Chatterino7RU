@@ -59,7 +59,7 @@ public:
         this->platform->addItem(
             "Kick", QVariant::fromValue(MultiChannel::Platform::Kick));
         this->platform->addItem(
-            "VK", QVariant::fromValue(MultiChannel::Platform::Vk));
+            "VK Video", QVariant::fromValue(MultiChannel::Platform::Vk));
         layout->addWidget(this->platform);
 
         this->name->setPlaceholderText("Name");
@@ -133,7 +133,7 @@ QListWidgetItem *makeMultiChannelItem(const MultiChannel::Spec &spec)
             name += u"[K] ";
             break;
         case MultiChannel::Platform::Vk:
-            name += u"[VK] ";
+            name += u"[VKV] ";
             break;
     }
     name += spec.name;
@@ -337,7 +337,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
 
         layout->addStretch(1);
 
-        ui.notebook->addPage(ui.vkPage, "VK");
+        ui.notebook->addPage(ui.vkPage, "VK Video");
     }
     // Multi
     {
