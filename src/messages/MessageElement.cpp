@@ -73,14 +73,13 @@ EmotePtr getKickBadge()
 
 EmotePtr getVkBadge()
 {
+    // The official VK Video icon is loaded from the site itself.
     static EmotePtr ptr = std::make_shared<const Emote>(Emote{
         .name = {u"VK Video"_s},
         .images =
             ImageSet{
-                Image::fromUrl({u":/badges/platform-vk-18.webp"_s}, 1.0,
+                Image::fromUrl({u"https://live.vkvideo.ru/favicon.ico"_s}, 1.0,
                                {18, 18}),
-                Image::fromUrl({u":/badges/platform-vk-36.webp"_s}, .5,
-                               {36, 36}),
             },
         .tooltip = Tooltip{},
     });
