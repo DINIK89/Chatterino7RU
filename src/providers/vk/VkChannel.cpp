@@ -509,6 +509,12 @@ void VkChannel::sendMessage(const QString &message)
         return;
     }
 
+    if (!auth.manualToken().isEmpty())
+    {
+        this->sendViaSite(text, auth.manualToken());
+        return;
+    }
+
     // we need the id of the current stream to post a message
     NetworkRequest(QUrl(API_BASE + u"/v1/blog/"_s +
                         QString::fromUtf8(QUrl::toPercentEncoding(
@@ -537,6 +543,62 @@ void VkChannel::sendMessage(const QString &message)
                     u"Can't send: channel is offline or unavailable (" %
                     res.formatError() % u")."_s);
             }
+        })
+        .execute();
+}
+
+void VkChannel::sendViaSite(const QString &text, const QString &token)
+{
+    // same request the vkvideo.live website makes
+    QJsonObject textPart{
+        {"type"_L1, u"text"_s},
+        {"content"_L1,
+         QString::fromUtf8(QJsonDocument(QJsonArray{
+                                             text, u"unstyled"_s,
+                                             QJsonArray{}})
+                               .toJson(QJsonDocument::Compact))},
+        {"modificator"_L1, QString()},
+        {"donation"_L1, false},
+    };
+    QJsonObject endPart{
+        {"type"_L1, u"text"_s},
+        {"content"_L1, QString()},
+        {"modificator"_L1, u"BLOCK_END"_s},
+        {"donation"_L1, false},
+    };
+    QJsonObject body{
+        {"data"_L1,
+         QJsonArray{QJsonObject{{"mediaDataText"_L1, textPart}},
+                    QJsonObject{{"mediaDataText"_L1, endPart}}}},
+        {"isGreetingMessage"_L1, false},
+    };
+
+    NetworkRequest(QUrl(u"https://api.live.vkvideo.ru/v8/channel/"_s %
+                        QString::fromUtf8(
+                            QUrl::toPercentEncoding(this->getName())) %
+                        u"/slot/default/chat/message"_s),
+                   NetworkRequestType::Post)
+        .header("Authorization", u"Bearer " + token)
+        .header("Origin", "https://live.vkvideo.ru")
+        .json(body)
+        .onError([weak = this->weakFromThis()](const NetworkResult &res) {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            auto desc =
+                res.parseJson().value("error_description"_L1).toString();
+            if (desc.isEmpty())
+            {
+                desc = res.formatError();
+            }
+            if (res.status() == 401 || res.status() == 403)
+            {
+                desc += u" (token expired? paste a new one in Change "
+                        u"channel -> VK Video)"_s;
+            }
+            self->addSystemMessage(u"Message was not sent: " + desc);
         })
         .execute();
 }

@@ -37,6 +37,10 @@ public:
     void setCredentials(const QString &clientId, const QString &secret);
     void logout();
 
+    /// Token copied from the site (Authorization: Bearer ...). Unofficial.
+    QString manualToken() const;
+    void setManualToken(const QString &token);
+
     /// Opens the browser, waits for the redirect and stores the tokens.
     /// `done` gets (success, message).
     void login(std::function<void(bool, QString)> done);
@@ -52,6 +56,7 @@ private:
 
     pajlada::Settings::Setting<QString> clientId_{"/vk/clientId", ""};
     pajlada::Settings::Setting<QString> clientSecret_{"/vk/clientSecret", ""};
+    pajlada::Settings::Setting<QString> manualToken_{"/vk/manualToken", ""};
     pajlada::Settings::Setting<QString> accessToken_{"/vk/accessToken", ""};
     pajlada::Settings::Setting<QString> refreshToken_{"/vk/refreshToken", ""};
     pajlada::Settings::Setting<QString> expiresAt_{"/vk/expiresAt", "0"};

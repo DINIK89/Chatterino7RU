@@ -59,6 +59,7 @@ private:
     void handleFrame(const QByteArray &frame);
     void handlePush(const QJsonObject &push);
     bool markSeen(const QString &id);
+    void sendViaSite(const QString &text, const QString &token);
     void postMessage(const QString &text, const QString &streamID);
 
     QString displayName_;

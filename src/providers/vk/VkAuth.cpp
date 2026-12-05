@@ -47,9 +47,24 @@ VkAuth::VkAuth() = default;
 
 VkAuth::~VkAuth() = default;
 
+QString VkAuth::manualToken() const
+{
+    return this->manualToken_.getValue();
+}
+
+void VkAuth::setManualToken(const QString &token)
+{
+    auto t = token.trimmed();
+    if (t.startsWith(u"Bearer ", Qt::CaseInsensitive))
+    {
+        t = t.mid(7).trimmed();
+    }
+    this->manualToken_ = t;
+}
+
 bool VkAuth::isLoggedIn() const
 {
-    return !this->refreshToken_.getValue().isEmpty() ||
+    return !this->manualToken_.getValue().isEmpty() || !this->refreshToken_.getValue().isEmpty() ||
            !this->accessToken_.getValue().isEmpty();
 }
 
@@ -71,6 +86,7 @@ void VkAuth::setCredentials(const QString &clientId, const QString &secret)
 
 void VkAuth::logout()
 {
+    this->manualToken_ = QString();
     this->accessToken_ = QString();
     this->refreshToken_ = QString();
     this->expiresAt_ = u"0"_s;

@@ -339,8 +339,27 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
 
         // account login (needed to send messages)
         auto &vkAuth = getApp()->getVkChatServer()->auth();
+        auto *tokenLabel = new QLabel(
+            "<b>Option 1: token from the site (no app needed)</b><br>Log in "
+            "at live.vkvideo.ru, press F12 -> Network, send a chat message, "
+            "open the <i>message</i> POST request and copy the "
+            "<i>Authorization</i> header value:");
+        tokenLabel->setWordWrap(true);
+        layout->addWidget(tokenLabel);
+        auto *tokenEdit = new QLineEdit(vkAuth.manualToken());
+        tokenEdit->setPlaceholderText("Bearer ... (token)");
+        tokenEdit->setEchoMode(QLineEdit::Password);
+        layout->addWidget(tokenEdit);
+        auto *tokenSave = new QPushButton("Save token");
+        layout->addWidget(tokenSave);
+        QObject::connect(tokenSave, &QPushButton::clicked, this,
+                         [tokenEdit] {
+                             getApp()->getVkChatServer()->auth().setManualToken(
+                                 tokenEdit->text());
+                         });
+
         auto *loginLabel = new QLabel(
-            "<b>Login (to send messages)</b><br>Create an app at "
+            "<b>Option 2: official app login</b><br>Create an app at "
             "<a href=\"https://dev.live.vkvideo.ru/apps\">"
             "dev.live.vkvideo.ru/apps</a> with redirect URI<br><b>" +
             VkAuth::redirectUri() +
