@@ -4,9 +4,11 @@
 
 #include "common/Channel.hpp"
 
+#include <QSet>
 #include <QString>
 #include <QTimer>
 
+#include <deque>
 #include <cstdint>
 #include <memory>
 
@@ -55,6 +57,7 @@ private:
     void scheduleReconnect();
     void handleFrame(const QByteArray &frame);
     void handlePush(const QJsonObject &push);
+    bool markSeen(const QString &id);
 
     QString displayName_;
     uint64_t ownerID_ = 0;
@@ -67,6 +70,8 @@ private:
     struct Socket;
     std::unique_ptr<Socket> socket_;
     QTimer reconnectTimer_;
+    QSet<QString> seenIds_;
+    std::deque<QString> seenOrder_;
 };
 
 }  // namespace chatterino

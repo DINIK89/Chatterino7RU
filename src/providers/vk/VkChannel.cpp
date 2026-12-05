@@ -30,6 +30,8 @@
 #include <QJsonValue>
 #include <QUrl>
 
+#include <array>
+
 #include <unordered_map>
 
 using namespace Qt::Literals;
@@ -92,11 +94,11 @@ struct VkListener : public WebSocketListener {
 
 QColor nickColor(int index)
 {
-    // The site picks the nick color from a fixed palette by index.
+    // palette taken from the VK Video Live web client
     static const std::array<const char *, 16> palette = {
-        "#e6194b", "#3cb44b", "#ffa800", "#4363d8", "#f58231", "#911eb4",
-        "#42d4f4", "#f032e6", "#bfef45", "#fabed4", "#469990", "#dcbeff",
-        "#9a6324", "#fffac8", "#aaffc3", "#ff8a8a",
+        "#D66E34", "#B8AAFF", "#1D90FF", "#9961F9", "#59A840", "#E73629",
+        "#DE6489", "#20BBA1", "#F8B301", "#0099BB", "#7BBEFF", "#E542FF",
+        "#A36C59", "#8BA259", "#00A9FF", "#A20BFF",
     };
     if (index < 0)
     {
@@ -230,19 +232,24 @@ QString imageUrl(const QJsonObject &obj)
             return v;
         }
     }
+    auto nested = obj.value("image"_L1);
+    if (nested.isObject())
+    {
+        return imageUrl(nested.toObject());
+    }
     return {};
 }
 
-MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &msg)
+MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &author,
+                               const QJsonArray &parts, const QString &id,
+                               const QJsonValue &createdAt)
 {
-    auto author = msg.value("author"_L1).toObject();
     auto nick = author.value("nick"_L1).toString();
     if (nick.isEmpty())
     {
         nick = u"?"_s;
     }
-    auto id = QString::number(msg.value("id"_L1).toVariant().toLongLong());
-    auto when = parseTime(msg.value("createdAt"_L1));
+    auto when = parseTime(createdAt);
 
     MessageBuilder builder;
     builder->channelName = channel->getName();
@@ -258,7 +265,7 @@ MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &msg)
                                  MessageColor::System);
     builder.emplace<TimestampElement>(when.time());
 
-    // badges
+    // badges (admin, subscription length, top gifter, ...)
     for (const auto &b : author.value("badges"_L1).toArray())
     {
         auto o = b.toObject();
@@ -272,22 +279,26 @@ MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &msg)
             makeImageEmote(name, url, u"VK Badge"_s, 18),
             MessageElementFlag::BadgeVanity);
     }
-    // roles (moderator, owner, ...)
+    // roles (custom channel roles)
     for (const auto &r : author.value("roles"_L1).toArray())
     {
         auto o = r.toObject();
-        auto url = imageUrl(o.value("image"_L1).toObject());
+        auto url = imageUrl(o);
         if (url.isEmpty())
         {
             continue;
         }
         auto title = o.value("title"_L1).toString();
+        if (title.isEmpty())
+        {
+            title = o.value("name"_L1).toString();
+        }
         builder.emplace<BadgeElement>(
             makeImageEmote(title, url, u"VK Role"_s, 18),
             MessageElementFlag::BadgeChannelAuthority);
     }
 
-    QColor color = nickColor(author.value("nickColor"_L1).toInt());
+    QColor color = nickColor(author.value("nickColor"_L1).toVariant().toInt());
     builder->usernameColor = color;
     builder.emplace<TextElement>(nick + ':',
                                  MessageElementFlags{
@@ -298,9 +309,84 @@ MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &msg)
 
     QString messageText;
     bool donation = false;
-    for (const auto &partVal : msg.value("textData"_L1).toArray())
+
+    auto addSmile = [&](const QJsonObject &s) {
+        auto name = s.value("baseName"_L1).toString();
+        if (name.isEmpty())
+        {
+            name = s.value("fullName"_L1).toString();
+        }
+        if (name.isEmpty())
+        {
+            name = s.value("name"_L1).toString();
+        }
+        auto url = imageUrl(s);
+        if (!messageText.isEmpty())
+        {
+            messageText.append(' ');
+        }
+        messageText.append(name);
+        if (url.isEmpty())
+        {
+            builder.addWordFromUserMessage(u':' + name + u':');
+            return;
+        }
+        builder.emplace<EmoteElement>(
+            makeImageEmote(name, url, u"VK Emote"_s, 28),
+            MessageElementFlag::Emote, builder.textColor());
+    };
+    auto addMention = [&](const QJsonObject &m) {
+        auto name = m.value("nick"_L1).toString();
+        if (name.isEmpty())
+        {
+            name = m.value("displayName"_L1).toString();
+        }
+        if (name.isEmpty())
+        {
+            return;
+        }
+        if (!messageText.isEmpty())
+        {
+            messageText.append(' ');
+        }
+        messageText.append(name);
+        auto c = nickColor(m.value("nickColor"_L1).toVariant().toInt());
+        builder.emplace<TextElement>(name, MessageElementFlag::Username, c,
+                                     FontStyle::ChatMediumBold);
+    };
+
+    for (const auto &partVal : parts)
     {
         auto part = partVal.toObject();
+        auto legacyType = part.value("type"_L1).toString();
+
+        if (!legacyType.isEmpty())
+        {
+            // legacy "message" format
+            if (legacyType == u"text")
+            {
+                if (part.value("donation"_L1).toBool())
+                {
+                    donation = true;
+                }
+                auto content = decodeContent(part.value("content"_L1).toString());
+                if (!content.isEmpty())
+                {
+                    appendText(builder, messageText, content);
+                }
+            }
+            else if (legacyType == u"smile")
+            {
+                addSmile(part);
+            }
+            else if (legacyType == u"mention")
+            {
+                addMention(part);
+            }
+            continue;
+        }
+
+        // "message_v8" format
         if (part.contains("text"_L1))
         {
             auto t = part.value("text"_L1).toObject();
@@ -308,34 +394,22 @@ MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &msg)
             {
                 donation = true;
             }
-            appendText(builder, messageText,
-                       decodeContent(t.value("content"_L1).toString()));
+            auto content = decodeContent(t.value("content"_L1).toString());
+            if (!content.isEmpty())
+            {
+                appendText(builder, messageText, content);
+            }
         }
         else if (part.contains("smile"_L1))
         {
-            auto s = part.value("smile"_L1).toObject();
-            auto name = s.value("baseName"_L1).toString();
-            if (name.isEmpty())
-            {
-                name = s.value("fullName"_L1).toString();
-            }
-            auto url = imageUrl(s);
-            if (url.isEmpty())
-            {
-                continue;
-            }
-            if (!messageText.isEmpty())
-            {
-                messageText.append(' ');
-            }
-            messageText.append(name);
-            builder.emplace<EmoteElement>(
-                makeImageEmote(name, url, u"VK Emote"_s, 28),
-                MessageElementFlag::Emote, builder.textColor());
+            addSmile(part.value("smile"_L1).toObject());
+        }
+        else if (part.contains("mention"_L1))
+        {
+            addMention(part.value("mention"_L1).toObject());
         }
         else if (!part.isEmpty())
         {
-            // mentions, links, ...: take any "content"/"text"/"nick" we find
             auto inner = part.begin().value().toObject();
             QString text = inner.value("content"_L1).toString();
             if (text.isEmpty())
@@ -639,30 +713,94 @@ void VkChannel::handleFrame(const QByteArray &frame)
     }
 }
 
+bool VkChannel::markSeen(const QString &id)
+{
+    if (id.isEmpty())
+    {
+        return true;
+    }
+    if (this->seenIds_.contains(id))
+    {
+        return false;
+    }
+    this->seenIds_.insert(id);
+    this->seenOrder_.push_back(id);
+    while (this->seenOrder_.size() > 1000)
+    {
+        this->seenIds_.remove(this->seenOrder_.front());
+        this->seenOrder_.pop_front();
+    }
+    return true;
+}
+
 void VkChannel::handlePush(const QJsonObject &push)
 {
     auto pub = push.value("pub"_L1).toObject();
     auto data = pub.value("data"_L1).toObject();
     auto type = data.value("type"_L1).toString();
-    if (type != u"message_v8")
+
+    if (type == u"message_v8")
     {
-        // "message" is the legacy duplicate; other types are not handled yet
+        auto inner = data.contains("data"_L1) ? data.value("data"_L1).toObject()
+                                              : data;
+        auto msg = inner.value("chatMessageSend"_L1)
+                       .toObject()
+                       .value("message"_L1)
+                       .toObject();
+        if (msg.isEmpty())
+        {
+            return;
+        }
+        auto id = QString::number(msg.value("id"_L1).toVariant().toLongLong());
+        if (!this->markSeen(id))
+        {
+            return;
+        }
+        auto built = buildChatMessage(
+            this, msg.value("author"_L1).toObject(),
+            msg.value("textData"_L1).toArray(), id, msg.value("createdAt"_L1));
+        if (built)
+        {
+            this->addMessage(built, MessageContext::Original);
+        }
         return;
     }
 
-    auto inner = data.contains("data"_L1) ? data.value("data"_L1).toObject()
-                                          : data;
-    auto msg = inner.value("chatMessageSend"_L1).toObject()
-                   .value("message"_L1).toObject();
-    if (msg.isEmpty())
+    if (type == u"message")
     {
-        return;
-    }
-
-    auto built = buildChatMessage(this, msg);
-    if (built)
-    {
-        this->addMessage(built, MessageContext::Original);
+        // The legacy format is the only one used for chat bot messages
+        // (subscriptions etc.). Regular messages come in both formats; wait
+        // a moment so the richer v8 one (full smile data) wins.
+        auto msg = data.value("data"_L1).toObject();
+        if (msg.isEmpty())
+        {
+            return;
+        }
+        QTimer::singleShot(700, [weak = this->weakFromThis(), msg] {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            auto id =
+                QString::number(msg.value("id"_L1).toVariant().toLongLong());
+            if (!self->markSeen(id))
+            {
+                return;
+            }
+            auto author = msg.value("author"_L1).toObject();
+            if (author.value("nick"_L1).toString().isEmpty())
+            {
+                author = msg.value("user"_L1).toObject();
+            }
+            auto built = buildChatMessage(self.get(), author,
+                                          msg.value("data"_L1).toArray(), id,
+                                          msg.value("createdAt"_L1));
+            if (built)
+            {
+                self->addMessage(built, MessageContext::Original);
+            }
+        });
     }
 }
 
