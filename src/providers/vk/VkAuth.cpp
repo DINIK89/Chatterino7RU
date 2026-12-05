@@ -72,7 +72,7 @@ void VkAuth::logout()
 {
     this->accessToken_ = QString();
     this->refreshToken_ = QString();
-    this->expiresAt_ = qint64{0};
+    this->expiresAt_ = u"0"_s;
 }
 
 void VkAuth::storeTokens(const QJsonObject &obj)
@@ -85,8 +85,8 @@ void VkAuth::storeTokens(const QJsonObject &obj)
     {
         this->refreshToken_ = refresh;
     }
-    this->expiresAt_ =
-        QDateTime::currentSecsSinceEpoch() + (expiresIn > 0 ? expiresIn : 3600);
+    this->expiresAt_ = QString::number(QDateTime::currentSecsSinceEpoch() +
+                                       (expiresIn > 0 ? expiresIn : 3600));
 }
 
 void VkAuth::exchange(const QByteArray &body,
@@ -225,7 +225,7 @@ void VkAuth::withToken(std::function<void(std::optional<QString>)> cb)
 {
     auto now = QDateTime::currentSecsSinceEpoch();
     auto access = this->accessToken_.getValue();
-    if (!access.isEmpty() && now + 60 < this->expiresAt_.getValue())
+    if (!access.isEmpty() && now + 60 < this->expiresAt_.getValue().toLongLong())
     {
         cb(access);
         return;

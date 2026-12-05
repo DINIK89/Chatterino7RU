@@ -52,7 +52,7 @@ private:
     pajlada::Settings::Setting<QString> clientSecret_{"/vk/clientSecret", ""};
     pajlada::Settings::Setting<QString> accessToken_{"/vk/accessToken", ""};
     pajlada::Settings::Setting<QString> refreshToken_{"/vk/refreshToken", ""};
-    pajlada::Settings::Setting<qint64> expiresAt_{"/vk/expiresAt", 0};
+    pajlada::Settings::Setting<QString> expiresAt_{"/vk/expiresAt", "0"};
 
     QTcpServer *server_ = nullptr;
 };
