@@ -58,6 +58,8 @@ public:
             "Twitch", QVariant::fromValue(MultiChannel::Platform::Twitch));
         this->platform->addItem(
             "Kick", QVariant::fromValue(MultiChannel::Platform::Kick));
+        this->platform->addItem(
+            "VK", QVariant::fromValue(MultiChannel::Platform::Vk));
         layout->addWidget(this->platform);
 
         this->name->setPlaceholderText("Name");
@@ -129,6 +131,9 @@ QListWidgetItem *makeMultiChannelItem(const MultiChannel::Spec &spec)
             break;
         case MultiChannel::Platform::Kick:
             name += u"[K] ";
+            break;
+        case MultiChannel::Platform::Vk:
+            name += u"[VK] ";
             break;
     }
     name += spec.name;

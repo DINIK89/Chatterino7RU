@@ -252,6 +252,7 @@ MessagePtrMut buildChatMessage(VkChannel *channel, const QJsonObject &author,
     auto when = parseTime(createdAt);
 
     MessageBuilder builder;
+    builder->platform = MessagePlatform::Vk;
     builder->channelName = channel->getName();
     builder->id = id;
     builder->timestamp = when;

@@ -71,6 +71,22 @@ EmotePtr getKickBadge()
     return ptr;
 }
 
+EmotePtr getVkBadge()
+{
+    static EmotePtr ptr = std::make_shared<const Emote>(Emote{
+        .name = {u"VK"_s},
+        .images =
+            ImageSet{
+                Image::fromUrl({u":/badges/platform-vk-18.webp"_s}, 1.0,
+                               {18, 18}),
+                Image::fromUrl({u":/badges/platform-vk-36.webp"_s}, .5,
+                               {36, 36}),
+            },
+        .tooltip = Tooltip{},
+    });
+    return ptr;
+}
+
 EmotePtr getTwitchBadge()
 {
     static EmotePtr ptr = std::make_shared<const Emote>(Emote{
@@ -818,6 +834,9 @@ void TextElement::addToContainer(MessageLayoutContainer &container,
                     break;
                 case MessagePlatform::Kick:
                     emote = getKickBadge();
+                    break;
+                case MessagePlatform::Vk:
+                    emote = getVkBadge();
                     break;
             }
         }

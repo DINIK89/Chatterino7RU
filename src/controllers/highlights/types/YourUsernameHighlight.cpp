@@ -64,6 +64,7 @@ HighlightCheck YourUsernameHighlight::buildCheck() const
 
             switch (p.platform)
             {
+                case MessagePlatform::Vk:
                 case MessagePlatform::AnyOrTwitch: {
                     if (!twitchRe ||
                         !twitchRe->match(p.originalMessage).hasMatch())

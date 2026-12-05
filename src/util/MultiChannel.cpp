@@ -4,6 +4,7 @@
 #include "common/WindowDescriptors.hpp"
 #include "messages/Message.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/vk/VkChatServer.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "util/QCompareTransparent.hpp"
 #include "util/QMagicEnum.hpp"
@@ -77,6 +78,8 @@ ChannelPtr resolveChannel(const MultiChannel::Spec &spec)
             return getApp()->getTwitch()->getOrAddChannel(spec.name);
         case MultiChannel::Platform::Kick:
             return getApp()->getKickChatServer()->getOrCreate(spec.name);
+        case MultiChannel::Platform::Vk:
+            return getApp()->getVkChatServer()->getOrCreate(spec.name);
     }
     return Channel::getEmpty();
 }
@@ -383,6 +386,8 @@ bool platformMatches(MessagePlatform lhs, MultiChannel::Platform rhs) noexcept
             return rhs == MultiChannel::Platform::Twitch;
         case MessagePlatform::Kick:
             return rhs == MultiChannel::Platform::Kick;
+        case MessagePlatform::Vk:
+            return rhs == MultiChannel::Platform::Vk;
     }
     return false;
 }

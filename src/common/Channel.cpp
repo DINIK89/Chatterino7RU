@@ -60,6 +60,10 @@ Channel::Channel(const QString &name, Type type)
     {
         this->messagePlatform_ = MessagePlatform::Kick;
     }
+    else if (this->type_ == Type::VkVideo)
+    {
+        this->messagePlatform_ = MessagePlatform::Vk;
+    }
     else
     {
         this->messagePlatform_ = MessagePlatform::AnyOrTwitch;

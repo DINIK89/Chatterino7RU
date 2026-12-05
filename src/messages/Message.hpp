@@ -29,6 +29,7 @@ class ScrollbarHighlight;
 enum class MessagePlatform : uint8_t {
     AnyOrTwitch,
     Kick,
+    Vk,
 };
 
 struct Message;
