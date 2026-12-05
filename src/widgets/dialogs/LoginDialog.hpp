@@ -6,6 +6,7 @@
 
 #include "widgets/BaseWidget.hpp"
 #include "widgets/dialogs/KickLoginPage.hpp"
+#include "widgets/dialogs/VkLoginPage.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -84,6 +85,8 @@ private:
         AdvancedLoginWidget advanced;
 
         KickLoginPage kick;
+
+        VkLoginPage vk;
     } ui_;
 };
 
