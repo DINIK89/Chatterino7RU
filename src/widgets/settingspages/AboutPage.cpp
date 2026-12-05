@@ -61,6 +61,9 @@ AboutPage::AboutPage()
             const auto &version = Version::instance();
 
             QString string =
+                QStringLiteral(
+                    "<b>DINIK's custom build</b> of Chatterino 7TV with "
+                    "VK Video Live chat support.<br>") %
                 version.buildString() % "<br>" % version.runningString();
 
             if (!version.extraString().isEmpty())

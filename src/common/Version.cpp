@@ -18,7 +18,7 @@ Version::Version()
     , dateOfBuild_(QStringLiteral(CHATTERINO_CMAKE_GEN_DATE))
     , isNightly_(CHATTERINO_NIGHTLY_BUILD == 1)
 {
-    this->fullVersion_ = "Chatterino 7TV RU ";
+    this->fullVersion_ = "Chatterino DINIK ";
     if (this->isNightly())
     {
         this->fullVersion_ += "Nightly ";
