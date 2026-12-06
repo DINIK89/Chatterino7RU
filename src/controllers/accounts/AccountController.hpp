@@ -30,11 +30,15 @@ public:
      */
     void load();
 
+    /// Adds / removes the VK Video entry according to the VK login state.
+    void syncVkAccount();
+
     TwitchAccountManager twitch;
     KickAccountManager kick;
 
 private:
     SignalVector<std::shared_ptr<Account>> accounts_;
+    std::shared_ptr<Account> vkAccount_;
 };
 
 }  // namespace chatterino

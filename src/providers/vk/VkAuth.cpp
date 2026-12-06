@@ -9,7 +9,9 @@
 
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -60,6 +62,75 @@ void VkAuth::setManualToken(const QString &token)
         t = t.mid(7).trimmed();
     }
     this->manualToken_ = t;
+    this->changed();
+}
+
+void VkAuth::changed()
+{
+    if (this->onChanged)
+    {
+        this->onChanged();
+    }
+}
+
+namespace {
+
+QString findNick(const QJsonValue &v)
+{
+    if (v.isObject())
+    {
+        auto o = v.toObject();
+        for (const auto *key : {"nick", "nickname", "displayName", "name"})
+        {
+            auto s = o.value(QLatin1String(key)).toString();
+            if (!s.isEmpty())
+            {
+                return s;
+            }
+        }
+        for (auto it = o.begin(); it != o.end(); ++it)
+        {
+            auto s = findNick(it.value());
+            if (!s.isEmpty())
+            {
+                return s;
+            }
+        }
+    }
+    else if (v.isArray())
+    {
+        for (const auto &e : v.toArray())
+        {
+            auto s = findNick(e);
+            if (!s.isEmpty())
+            {
+                return s;
+            }
+        }
+    }
+    return {};
+}
+
+}  // namespace
+
+void VkAuth::fetchUserName(std::function<void(QString)> cb)
+{
+    this->withToken([cb](std::optional<QString> token) {
+        if (!token)
+        {
+            cb({});
+            return;
+        }
+        NetworkRequest(QUrl(u"https://api.live.vkvideo.ru/v1/user/current"_s))
+            .header("Authorization", u"Bearer " + *token)
+            .onSuccess([cb](const NetworkResult &res) {
+                cb(findNick(res.parseJson()));
+            })
+            .onError([cb](const NetworkResult &) {
+                cb({});
+            })
+            .execute();
+    });
 }
 
 bool VkAuth::isLoggedIn() const
@@ -90,6 +161,7 @@ void VkAuth::logout()
     this->accessToken_ = QString();
     this->refreshToken_ = QString();
     this->expiresAt_ = u"0"_s;
+    this->changed();
 }
 
 void VkAuth::storeTokens(const QJsonObject &obj)
@@ -104,6 +176,7 @@ void VkAuth::storeTokens(const QJsonObject &obj)
     }
     this->expiresAt_ = QString::number(QDateTime::currentSecsSinceEpoch() +
                                        (expiresIn > 0 ? expiresIn : 3600));
+    this->changed();
 }
 
 void VkAuth::exchange(const QByteArray &body,

@@ -32,6 +32,12 @@ public:
     ~VkAuth() override;
 
     bool isLoggedIn() const;
+
+    /// Called after login / logout / token change.
+    std::function<void()> onChanged;
+
+    /// Asks the API for the nickname of the logged in user.
+    void fetchUserName(std::function<void(QString)> cb);
     QString clientId() const;
     QString clientSecret() const;
     void setCredentials(const QString &clientId, const QString &secret);
@@ -50,6 +56,7 @@ public:
     void withToken(std::function<void(std::optional<QString>)> cb);
 
 private:
+    void changed();
     void exchange(const QByteArray &body,
                   std::function<void(bool, QString)> done);
     void storeTokens(const QJsonObject &obj);
