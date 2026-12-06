@@ -15,6 +15,8 @@
 
 namespace chatterino {
 
+using namespace Qt::Literals;
+
 AccountController::AccountController()
     : accounts_(SharedPtrElementLess<Account>{})
 {
