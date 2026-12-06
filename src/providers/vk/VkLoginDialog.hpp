@@ -19,6 +19,10 @@ public:
 
     QString token() const;
 
+protected:
+    void showEvent(QShowEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
+
 private:
     void poll();
 

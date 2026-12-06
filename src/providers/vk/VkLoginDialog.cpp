@@ -80,7 +80,6 @@ protected:
     QWebEnginePage *createWindow(WebWindowType /*type*/) override
     {
         auto *dlg = new QDialog(QApplication::activeWindow());
-        dlg->setAttribute(Qt::WA_DeleteOnClose);
         dlg->setWindowTitle(u"VK Video login"_s);
         dlg->resize(480, 640);
         auto *lay = new QVBoxLayout(dlg);
@@ -89,8 +88,9 @@ protected:
         auto *page = new VkWebPage(this->profile(), view);
         view->setPage(page);
         lay->addWidget(view);
+        // never destroy a web view from inside its own signal: hide only
         QObject::connect(page, &QWebEnginePage::windowCloseRequested, dlg,
-                         &QWidget::close);
+                         &QWidget::hide);
         dlg->show();
         return page;
     }
@@ -143,9 +143,21 @@ VkLoginDialog::VkLoginDialog(QWidget *parent)
                          this->poll();
                          save->setEnabled(!this->token_.isEmpty());
                      });
-    this->timer_->start(1000);
 
     this->view_->load(QUrl(u"https://live.vkvideo.ru/"_s));
+}
+
+void VkLoginDialog::showEvent(QShowEvent *e)
+{
+    QDialog::showEvent(e);
+    this->token_.clear();
+    this->timer_->start(1000);
+}
+
+void VkLoginDialog::hideEvent(QHideEvent *e)
+{
+    QDialog::hideEvent(e);
+    this->timer_->stop();
 }
 
 QString VkLoginDialog::token() const

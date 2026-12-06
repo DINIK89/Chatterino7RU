@@ -24,14 +24,20 @@ VkLoginPage::VkLoginPage()
     auto *layout = new QVBoxLayout(this);
 
     auto &vkAuth = getApp()->getVkChatServer()->auth();
+    auto *siteStatus = new QLabel(vkAuth.isLoggedIn()
+                                  ? "Logged in to VK Video."
+                                  : "Not logged in to VK Video.");
+    layout->addWidget(siteStatus);
 #ifdef CHATTERINO_HAVE_WEBENGINE
     auto *siteLogin = new QPushButton("Log in via live.vkvideo.ru site");
-    QObject::connect(siteLogin, &QPushButton::clicked, this, [this] {
-        VkLoginDialog dlg(this);
-        if (dlg.exec() == QDialog::Accepted && !dlg.token().isEmpty())
+    QObject::connect(siteLogin, &QPushButton::clicked, this, [this, siteStatus] {
+        // the dialog (and its web view) is created once and only hidden
+        // afterwards: destroying QtWebEngine views makes the app hang
+        static VkLoginDialog *dlg = new VkLoginDialog(nullptr);
+        if (dlg->exec() == QDialog::Accepted && !dlg->token().isEmpty())
         {
-            getApp()->getVkChatServer()->auth().setManualToken(
-                dlg.token());
+            getApp()->getVkChatServer()->auth().setManualToken(dlg->token());
+            siteStatus->setText("Logged in to VK Video (token saved).");
         }
     });
     layout->addWidget(siteLogin);
