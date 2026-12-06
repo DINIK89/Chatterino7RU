@@ -2,8 +2,10 @@
 
 #include "providers/vk/VkLoginDialog.hpp"
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -57,6 +59,43 @@ const QString HOOK_SCRIPT = uR"JS(
 })();
 )JS"_s;
 
+QWebEngineProfile *sharedProfile()
+{
+    // lives for the whole run: destroying a profile while pages still exist
+    // makes QtWebEngine hang
+    static auto *profile = new QWebEngineProfile(u"dinik-vk"_s, qApp);
+    return profile;
+}
+
+/// Page that supports popups (the VK ID login opens one).
+class VkWebPage : public QWebEnginePage
+{
+public:
+    VkWebPage(QWebEngineProfile *profile, QObject *parent)
+        : QWebEnginePage(profile, parent)
+    {
+    }
+
+protected:
+    QWebEnginePage *createWindow(WebWindowType /*type*/) override
+    {
+        auto *dlg = new QDialog(QApplication::activeWindow());
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->setWindowTitle(u"VK Video login"_s);
+        dlg->resize(480, 640);
+        auto *lay = new QVBoxLayout(dlg);
+        lay->setContentsMargins(0, 0, 0, 0);
+        auto *view = new QWebEngineView(dlg);
+        auto *page = new VkWebPage(this->profile(), view);
+        view->setPage(page);
+        lay->addWidget(view);
+        QObject::connect(page, &QWebEnginePage::windowCloseRequested, dlg,
+                         &QWidget::close);
+        dlg->show();
+        return page;
+    }
+};
+
 }  // namespace
 
 VkLoginDialog::VkLoginDialog(QWidget *parent)
@@ -68,8 +107,7 @@ VkLoginDialog::VkLoginDialog(QWidget *parent)
     this->setWindowTitle(u"VK Video login"_s);
     this->resize(520, 760);
 
-    auto *profile = new QWebEngineProfile(u"dinik-vk"_s, this);
-    auto *page = new QWebEnginePage(profile, this->view_);
+    auto *page = new VkWebPage(sharedProfile(), this->view_);
     this->view_->setPage(page);
 
     QWebEngineScript script;
@@ -119,14 +157,18 @@ void VkLoginDialog::poll()
 {
     this->view_->page()->runJavaScript(
         u"localStorage.getItem('__dinikVkTok') || ''"_s,
-        [this](const QVariant &v) {
-            auto t = v.toString();
-            if (t.isEmpty() || t == this->token_)
+        [self = QPointer<VkLoginDialog>(this)](const QVariant &v) {
+            if (!self)
             {
                 return;
             }
-            this->token_ = t;
-            this->status_->setText(
+            auto t = v.toString();
+            if (t.isEmpty() || t == self->token_)
+            {
+                return;
+            }
+            self->token_ = t;
+            self->status_->setText(
                 u"Token found. Make sure you are logged in, then press "
                 u"\"Save and close\"."_s);
         });
