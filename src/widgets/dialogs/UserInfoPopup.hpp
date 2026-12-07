@@ -135,6 +135,7 @@ private:
         ChannelView *latestMessages = nullptr;
 
         LabelButton *usercardLabel = nullptr;
+        LabelButton *whisperLabel = nullptr;
         LabelButton *switchAvatars = nullptr;
 
         TimeoutWidget *timeoutWidget = nullptr;
@@ -146,6 +147,8 @@ private:
     QPointer<EditUserNotesDialog> editUserNotesDialog_;
 
     bool isKick_ = false;
+    bool isVk_ = false;
+    void updateVkUserData();
     uint64_t kickUserID_ = 0;
 
     class TimeoutWidget : public BaseWidget

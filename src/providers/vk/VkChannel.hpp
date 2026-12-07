@@ -56,6 +56,9 @@ public:
     /// action: "ban", "timeout" or "unban"; seconds only for "timeout".
     void moderate(const QString &action, const QString &nick, int seconds);
 
+    /// VK user id of a nickname seen in this chat (empty if unknown).
+    QString userIdFor(const QString &nick) const;
+
     /// Nicknames that wrote in this chat during this session.
     QStringList chatters() const;
 

@@ -20,6 +20,8 @@
 #include "providers/IvrApi.hpp"
 #include "providers/kick/KickAccount.hpp"
 #include "providers/kick/KickApi.hpp"
+#include "providers/vk/VkChannel.hpp"
+#include "providers/vk/VkChatServer.hpp"
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/twitch/api/Helix.hpp"
@@ -314,6 +316,17 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                     this->onKickProfilePictureClick(button);
                     return;
                 }
+                if (this->isVk_)
+                {
+                    if (button == Qt::LeftButton)
+                    {
+                        QDesktopServices::openUrl(
+                            QUrl("https://live.vkvideo.ru/" +
+                                 QString::fromUtf8(QUrl::toPercentEncoding(
+                                     this->userName_.toLower()))));
+                    }
+                    return;
+                }
 
                 QUrl channelURL("https://www.twitch.tv/" +
                                 this->userName_.toLower());
@@ -493,7 +506,8 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
 
         user.emplace<LabelButton>("Add notes", this)
             .assign(&this->ui_.notesAdd);
-        auto whisper = user.emplace<LabelButton>("Whisper", this);
+        auto whisper = user.emplace<LabelButton>("Whisper", this)
+                           .assign(&this->ui_.whisperLabel);
         auto usercard = user.emplace<LabelButton>("Usercard", this)
                             .assign(&this->ui_.usercardLabel);
         auto mod = user.emplace<PixmapButton>(this);
@@ -622,6 +636,12 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                     getApp()->getAccounts()->kick.current()->username().compare(
                         this->userName_, Qt::CaseInsensitive) == 0;
                 visible = kickChannel->hasModRights() && !isMyself;
+            }
+            else if (this->isVk_)
+            {
+                // the site rejects the request if we are not a moderator
+                visible = getApp()->getVkChatServer()->auth().manualToken().size() >
+                          0;
             }
             lineMod->setVisible(visible);
             timeout->setVisible(visible);
@@ -943,6 +963,8 @@ void UserInfoPopup::setData(const QString &name,
     this->setWindowTitle(
         TEXT_TITLE.arg(name, this->underlyingChannel_->getName()));
     this->isKick_ = this->underlyingChannel_->getType() == Channel::Type::Kick;
+    this->isVk_ =
+        this->underlyingChannel_->getType() == Channel::Type::VkVideo;
     if (this->isKick_)
     {
         this->ui_.timeoutWidget->setMinTimeout(60);
@@ -951,7 +973,11 @@ void UserInfoPopup::setData(const QString &name,
     this->ui_.nameLabel->setText(name);
     this->ui_.nameLabel->setProperty("copy-text", name);
 
-    if (this->isKick_)
+    if (this->isVk_)
+    {
+        this->updateVkUserData();
+    }
+    else if (this->isKick_)
     {
         this->updateKickUserData();
         if (this->ui_.pronounsLabel)
@@ -1036,6 +1062,33 @@ void UserInfoPopup::updateLatestMessages()
                     this->ui_.latestMessages->channel()->replaceMessage(
                         message, replacement);
                 }));
+}
+
+void UserInfoPopup::updateVkUserData()
+{
+    // VK Video has no public user profile API we can use: show what the
+    // chat itself tells us and hide everything that only exists on Twitch.
+    auto *vk = dynamic_cast<VkChannel *>(this->underlyingChannel_.get());
+    auto id = vk ? vk->userIdFor(this->userName_) : QString();
+
+    this->ui_.nameLabel->setText(this->userName_);
+    this->ui_.userIDLabel->setText(id.isEmpty() ? u"ID " % TEXT_UNAVAILABLE
+                                                : TEXT_USER_ID % id);
+    this->ui_.userIDLabel->setProperty(
+        "copy-text", id.isEmpty() ? TEXT_UNAVAILABLE.toString() : id);
+
+    for (auto *w : std::initializer_list<QWidget *>{
+             this->ui_.pronounsLabel, this->ui_.followerCountLabel,
+             this->ui_.createdDateLabel, this->ui_.followageLabel,
+             this->ui_.subageLabel, this->ui_.block,
+             this->ui_.ignoreHighlights, this->ui_.notesAdd,
+             this->ui_.usercardLabel, this->ui_.whisperLabel})
+    {
+        if (w)
+        {
+            w->hide();
+        }
+    }
 }
 
 void UserInfoPopup::updateUserData()

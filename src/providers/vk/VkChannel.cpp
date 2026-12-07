@@ -460,6 +460,11 @@ VkChannel::VkChannel(const QString &name)
     });
 }
 
+QString VkChannel::userIdFor(const QString &nick) const
+{
+    return this->nickIds_.value(nick.toLower());
+}
+
 QStringList VkChannel::chatters() const
 {
     return this->chatterNames_;
@@ -568,7 +573,8 @@ void VkChannel::moderate(const QString &action, const QString &nick,
     else
     {
         body.insert("is_permanent"_L1, false);
-        body.insert("period"_L1, seconds);
+        // the site only offers 10 minutes / 1 hour
+        body.insert("period"_L1, seconds <= 600 ? 600 : 3600);
     }
     NetworkRequest(url, NetworkRequestType::Put)
         .header("Authorization", u"Bearer " + token)
