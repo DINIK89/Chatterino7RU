@@ -83,6 +83,7 @@ public:
 private:
     void resolveChannel();
     void refreshStreamData();
+    void loadHistory();
     void noteChatter(const QString &nick, const QString &userID);
     void fetchTokenAndConnect();
     void openSocket(const QString &token);

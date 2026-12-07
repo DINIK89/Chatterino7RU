@@ -24,6 +24,7 @@
 
 #include <QColor>
 #include <QDateTime>
+#include <algorithm>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -588,6 +589,149 @@ void VkChannel::moderate(const QString &action, const QString &nick,
         .execute();
 }
 
+void VkChannel::loadHistory()
+{
+    NetworkRequest(QUrl(API_BASE + u"/v8/channel/"_s %
+                        QString::fromUtf8(
+                            QUrl::toPercentEncoding(this->getName())) %
+                        u"/slot/default/chat/messages?limit=100"_s))
+        .onSuccess([weak = this->weakFromThis()](const NetworkResult &res) {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            auto root = res.parseJson();
+            auto messages = root.value("data"_L1)
+                                .toObject()
+                                .value("chatMessages"_L1)
+                                .toArray();
+            auto refs = root.value("refs"_L1).toObject();
+            auto users = refs.value("users"_L1).toObject();
+            auto badges = refs.value("badges"_L1).toObject();
+            auto roles = refs.value("channelRoles"_L1).toObject();
+            auto smiles = refs.value("smiles"_L1).toObject();
+
+            std::vector<std::pair<qint64, QJsonObject>> sorted;
+            for (const auto &m : messages)
+            {
+                auto o = m.toObject();
+                sorted.emplace_back(
+                    o.value("id"_L1).toString().toLongLong(), o);
+            }
+            std::sort(sorted.begin(), sorted.end(),
+                      [](const auto &a, const auto &b) {
+                          return a.first < b.first;
+                      });
+
+            std::vector<MessagePtr> out;
+            for (const auto &[numId, msg] : sorted)
+            {
+                if (msg.value("flags"_L1).toObject().value("isDeleted"_L1).toBool())
+                {
+                    continue;
+                }
+                auto id = msg.value("id"_L1).toString();
+                if (!self->markSeen(id))
+                {
+                    continue;
+                }
+
+                // author in the same shape as the live "message_v8" push
+                auto authorId = msg.value("authorId"_L1).toString();
+                auto user = users.value(authorId).toObject();
+                QJsonObject author{
+                    {"id"_L1, authorId.toLongLong()},
+                    {"nick"_L1, user.value("nick"_L1)},
+                    {"nickColor"_L1, user.value("nickColor"_L1)},
+                };
+                QJsonArray badgeList;
+                for (const auto &b : user.value("badgeIds"_L1).toArray())
+                {
+                    auto badge = badges.value(b.toString());
+                    if (badge.isObject())
+                    {
+                        badgeList.append(badge);
+                    }
+                }
+                author.insert("badges"_L1, badgeList);
+                QJsonArray roleList;
+                for (const auto &r : user.value("roleIds"_L1).toArray())
+                {
+                    auto role = roles.value(r.toString());
+                    if (role.isObject())
+                    {
+                        roleList.append(role);
+                    }
+                }
+                author.insert("roles"_L1, roleList);
+
+                // parts in the same shape as the live push
+                QJsonArray parts;
+                for (const auto &p : msg.value("textData"_L1).toArray())
+                {
+                    auto po = p.toObject();
+                    if (po.contains("mediaDataText"_L1))
+                    {
+                        parts.append(QJsonObject{
+                            {"text"_L1, po.value("mediaDataText"_L1)}});
+                    }
+                    else if (po.contains("mediaDataSmile"_L1))
+                    {
+                        auto sid = po.value("mediaDataSmile"_L1)
+                                       .toObject()
+                                       .value("smileId"_L1)
+                                       .toString();
+                        parts.append(QJsonObject{
+                            {"smile"_L1, smiles.value(sid)}});
+                    }
+                    else if (po.contains("mediaDataMention"_L1))
+                    {
+                        auto uid = po.value("mediaDataMention"_L1)
+                                       .toObject()
+                                       .value("userId"_L1)
+                                       .toVariant()
+                                       .toString();
+                        parts.append(QJsonObject{
+                            {"mention"_L1, users.value(uid)}});
+                    }
+                    else if (po.contains("mediaDataLink"_L1))
+                    {
+                        auto link = po.value("mediaDataLink"_L1).toObject();
+                        auto text = link.value("content"_L1).toString();
+                        if (text.isEmpty())
+                        {
+                            text = link.value("url"_L1).toString();
+                        }
+                        QJsonObject t{
+                            {"content"_L1,
+                             QString::fromUtf8(
+                                 QJsonDocument(QJsonArray{text,
+                                                          u"unstyled"_s,
+                                                          QJsonArray{}})
+                                     .toJson(QJsonDocument::Compact))},
+                        };
+                        parts.append(QJsonObject{{"text"_L1, t}});
+                    }
+                }
+
+                auto built = buildChatMessage(self.get(), author, parts, id,
+                                              msg.value("createdAt"_L1));
+                if (built)
+                {
+                    built->flags.set(MessageFlag::RecentMessage);
+                    self->noteChatter(built->displayName, built->userID);
+                    out.emplace_back(built);
+                }
+            }
+            if (!out.empty())
+            {
+                self->addMessagesAtStart(out);
+            }
+        })
+        .execute();
+}
+
 void VkChannel::refreshStreamData()
 {
     NetworkRequest(QUrl(API_BASE + u"/v1/blog/"_s +
@@ -649,6 +793,7 @@ void VkChannel::initialize()
 {
     this->addSystemMessage(u"Connecting to VK Video Live chat..."_s);
     this->resolveChannel();
+    this->loadHistory();
     this->refreshStreamData();
     this->streamTimer_.start(60000);
 }
