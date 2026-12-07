@@ -653,6 +653,39 @@ void VkChannel::initialize()
     this->streamTimer_.start(60000);
 }
 
+bool VkChannel::hasModRights() const
+{
+    return !getApp()->getVkChatServer()->auth().manualToken().isEmpty();
+}
+
+void VkChannel::deleteMessage(const QString &messageID)
+{
+    auto token = getApp()->getVkChatServer()->auth().manualToken();
+    if (token.isEmpty())
+    {
+        this->addSystemMessage(
+            u"Moderation needs the site login: Settings -> Accounts -> Add "
+            u"-> VK Video -> Log in via live.vkvideo.ru site."_s);
+        return;
+    }
+    NetworkRequest(QUrl(API_BASE + u"/v8/channel/"_s %
+                        QString::fromUtf8(
+                            QUrl::toPercentEncoding(this->getName())) %
+                        u"/manage/chat/message/"_s %
+                        QString::fromUtf8(
+                            QUrl::toPercentEncoding(messageID))),
+                   NetworkRequestType::Delete)
+        .header("Authorization", u"Bearer " + token)
+        .onError([weak = this->weakFromThis()](const NetworkResult &res) {
+            if (auto self = weak.lock())
+            {
+                self->addSystemMessage(u"Failed to delete message: " %
+                                       res.formatError());
+            }
+        })
+        .execute();
+}
+
 bool VkChannel::canSendMessage() const
 {
     return true;

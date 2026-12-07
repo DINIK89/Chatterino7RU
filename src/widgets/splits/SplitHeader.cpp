@@ -546,6 +546,14 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     auto *twitchChannel = dynamic_cast<TwitchChannel *>(selected.get());
     auto *kickChannel = dynamic_cast<KickChannel *>(selected.get());
 
+    if (dynamic_cast<VkChannel *>(selected.get()))
+    {
+        menu->addAction(
+            OPEN_IN_BROWSER,
+            h->getDisplaySequence(HotkeyCategory::Split, "openInBrowser"),
+            this->split_, &Split::openInBrowser);
+    }
+
     if (twitchChannel || kickChannel)
     {
         menu->addAction(

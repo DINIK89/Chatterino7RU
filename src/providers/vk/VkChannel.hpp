@@ -62,6 +62,10 @@ public:
     /// Nicknames that wrote in this chat during this session.
     QStringList chatters() const;
 
+    bool hasModRights() const override;
+    /// Deletes a chat message (needs moderator login).
+    void deleteMessage(const QString &messageID);
+
     bool canSendMessage() const override;
     bool isWritable() const override;
     void sendMessage(const QString &message) override;

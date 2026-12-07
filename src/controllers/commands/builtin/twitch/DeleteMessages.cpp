@@ -8,6 +8,7 @@
 #include "common/Channel.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/builtin/kick/ModerationActions.hpp"
+#include "providers/vk/VkChannel.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
@@ -44,6 +45,8 @@ QString deleteMessages(TwitchChannel *twitchChannel, const QString &messageID)
 
 namespace chatterino::commands {
 
+using namespace Qt::Literals;
+
 QString deleteAllMessages(const CommandContext &ctx)
 {
     if (ctx.channel == nullptr)
@@ -65,6 +68,17 @@ QString deleteOneMessage(const CommandContext &ctx)
 {
     if (ctx.channel == nullptr)
     {
+        return "";
+    }
+
+    if (auto *vk = dynamic_cast<VkChannel *>(ctx.channel.get()))
+    {
+        if (ctx.words.size() < 2)
+        {
+            ctx.channel->addSystemMessage(u"Usage: /delete <msg-id>"_s);
+            return "";
+        }
+        vk->deleteMessage(ctx.words.at(1));
         return "";
     }
 

@@ -1252,6 +1252,10 @@ void Split::openInBrowser()
     {
         QDesktopServices::openUrl("https://kick.com/" + kc->slug());
     }
+    else if (auto *vk = dynamic_cast<VkChannel *>(channel.get()))
+    {
+        QDesktopServices::openUrl("https://live.vkvideo.ru/" + vk->getName());
+    }
 }
 
 void Split::openWhispersInBrowser()
