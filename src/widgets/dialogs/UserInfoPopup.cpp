@@ -1072,8 +1072,9 @@ void UserInfoPopup::updateVkUserData()
     auto id = vk ? vk->userIdFor(this->userName_) : QString();
 
     this->ui_.nameLabel->setText(this->userName_);
-    this->ui_.userIDLabel->setText(id.isEmpty() ? u"ID " % TEXT_UNAVAILABLE
-                                                : TEXT_USER_ID % id);
+    this->ui_.userIDLabel->setText(
+        id.isEmpty() ? QString(u"ID " % TEXT_UNAVAILABLE)
+                     : QString(TEXT_USER_ID % id));
     this->ui_.userIDLabel->setProperty(
         "copy-text", id.isEmpty() ? TEXT_UNAVAILABLE.toString() : id);
 
