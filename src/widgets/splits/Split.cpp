@@ -29,6 +29,8 @@
 #include "widgets/ChatterListWidget.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/dialogs/SelectChannelFiltersDialog.hpp"
+#include "providers/vk/VkChannel.hpp"
+#include "widgets/VkChatterListWidget.hpp"
 #include "widgets/dialogs/UserInfoPopup.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/helper/DebugPopup.hpp"
@@ -1312,6 +1314,24 @@ void Split::openChatterList()
     {
         qCWarning(chatterinoWidget)
             << "Chatter list opened when no channel was defined";
+        return;
+    }
+
+    if (auto *vkChannel = dynamic_cast<VkChannel *>(channel.get()))
+    {
+        auto *dock = new VkChatterListWidget(vkChannel, this);
+        QObject::connect(dock, &VkChatterListWidget::userClicked,
+                         [this](const QString &userLogin) {
+                             this->view_->showUserInfoPopup(
+                                 userLogin, MessagePlatform::Vk,
+                                 this->getSelectedChannel()->getName());
+                         });
+        dock->resize(static_cast<int>(this->width() * 0.5),
+                     this->height() - this->header_->height() -
+                         this->input_->height());
+        widgets::showAndMoveWindowTo(
+            dock, this->mapToGlobal(QPoint{0, this->header_->height()}),
+            widgets::BoundsChecking::CursorPosition);
         return;
     }
 

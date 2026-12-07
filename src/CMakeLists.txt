@@ -750,6 +750,8 @@ set(SOURCE_FILES
         widgets/BaseWidget.hpp
         widgets/BaseWindow.cpp
         widgets/BaseWindow.hpp
+        widgets/VkChatterListWidget.cpp
+        widgets/VkChatterListWidget.hpp
         widgets/ChatterListWidget.cpp
         widgets/ChatterListWidget.hpp
         widgets/FollowedChannelsWindow.cpp

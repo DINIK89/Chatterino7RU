@@ -25,6 +25,7 @@
 #include "providers/kick/KickApi.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/vk/VkChatServer.hpp"
 #include "providers/links/LinkInfo.hpp"
 #include "providers/links/LinkResolver.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
@@ -3540,6 +3541,11 @@ void ChannelView::showUserInfoPopup(const QString &userName,
         {
             contextChannel = Channel::getEmpty();
         }
+    }
+    else if (openingChannel && platform == MessagePlatform::Vk)
+    {
+        contextChannel =
+            getApp()->getVkChatServer()->getOrCreate(alternativePopoutChannel);
     }
     else
     {

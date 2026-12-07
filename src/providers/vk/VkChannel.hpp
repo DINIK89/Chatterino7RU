@@ -2,9 +2,12 @@
 
 #pragma once
 
+#include <pajlada/signals/signal.hpp>
+
 #include "common/Channel.hpp"
 
 #include <QSet>
+#include <QStringList>
 #include <QString>
 #include <QTimer>
 
@@ -37,6 +40,20 @@ public:
         return this->displayName_;
     }
 
+    struct StreamData {
+        bool isLive = false;
+        QString title;
+        quint64 viewerCount = 0;
+    };
+    const StreamData &streamData() const
+    {
+        return this->streamData_;
+    }
+    pajlada::Signals::NoArgSignal streamDataChanged;
+
+    /// Nicknames that wrote in this chat during this session.
+    QStringList chatters() const;
+
     bool canSendMessage() const override;
     bool isWritable() const override;
     void sendMessage(const QString &message) override;
@@ -53,6 +70,8 @@ public:
 
 private:
     void resolveChannel();
+    void refreshStreamData();
+    void noteChatter(const QString &nick);
     void fetchTokenAndConnect();
     void openSocket(const QString &token);
     void scheduleReconnect();
@@ -60,6 +79,10 @@ private:
     void handlePush(const QJsonObject &push);
     bool markSeen(const QString &id);
     void sendViaSite(const QString &text, const QString &token);
+    StreamData streamData_;
+    QTimer streamTimer_;
+    QSet<QString> chatterSet_;
+    QStringList chatterNames_;
     void postMessage(const QString &text, const QString &streamID);
 
     QString displayName_;

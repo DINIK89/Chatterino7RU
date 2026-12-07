@@ -15,6 +15,7 @@
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/notifications/NotificationController.hpp"
 #include "providers/kick/KickChannel.hpp"
+#include "providers/vk/VkChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -275,6 +276,17 @@ auto formatTitle(const TwitchChannel::StreamStatus &s, Settings &settings,
     }
 
     return title;
+}
+
+TwitchChannel::StreamStatus toTwitchStreamStatus(
+    const VkChannel::StreamData &data)
+{
+    return {
+        .live = data.isLive,
+        .viewerCount = static_cast<unsigned>(data.viewerCount),
+        .title = data.title,
+        .streamType = QStringLiteral("live"),
+    };
 }
 
 TwitchChannel::StreamStatus toTwitchStreamStatus(
@@ -690,6 +702,12 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
         moreMenu->addAction(action);
     }
 
+    if (dynamic_cast<VkChannel *>(selected.get()))
+    {
+        moreMenu->addAction("Show chatter list", this->split_,
+                            &Split::openChatterList);
+    }
+
     if (twitchChannel)
     {
         if (twitchChannel->hasModRights())
@@ -970,6 +988,13 @@ void SplitHeader::handleChannelChanged()
                                                      this->updateChannelText();
                                                  });
     }
+    else if (auto *vkChannel = dynamic_cast<VkChannel *>(channel.get()))
+    {
+        this->channelConnections_.managedConnect(vkChannel->streamDataChanged,
+                                                 [this]() {
+                                                     this->updateChannelText();
+                                                 });
+    }
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
@@ -1109,6 +1134,22 @@ void SplitHeader::updateChannelText()
         else
         {
             this->tooltipText_ = formatOfflineTooltip(*streamStatus);
+        }
+    }
+    else if (auto *vkChannel =
+                 dynamic_cast<VkChannel *>(selectedChannel.get()))
+    {
+        const auto &stream = vkChannel->streamData();
+        auto twitch = toTwitchStreamStatus(stream);
+        if (stream.isLive)
+        {
+            this->isLive_ = true;
+            this->tooltipText_ = formatTooltip(twitch, QString(), true);
+            title += formatTitle(twitch, *getSettings(), {});
+        }
+        else
+        {
+            this->tooltipText_ = formatOfflineTooltip(twitch);
         }
     }
     else if (auto *kickChannel =

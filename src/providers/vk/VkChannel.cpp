@@ -455,6 +455,62 @@ VkChannel::VkChannel(const QString &name)
     QObject::connect(&this->reconnectTimer_, &QTimer::timeout, [this] {
         this->resolveChannel();
     });
+    QObject::connect(&this->streamTimer_, &QTimer::timeout, [this] {
+        this->refreshStreamData();
+    });
+}
+
+QStringList VkChannel::chatters() const
+{
+    return this->chatterNames_;
+}
+
+void VkChannel::noteChatter(const QString &nick)
+{
+    if (nick.isEmpty() || this->chatterSet_.contains(nick.toLower()))
+    {
+        return;
+    }
+    this->chatterSet_.insert(nick.toLower());
+    this->chatterNames_.append(nick);
+}
+
+void VkChannel::refreshStreamData()
+{
+    NetworkRequest(QUrl(API_BASE + u"/v1/blog/"_s +
+                        QString::fromUtf8(
+                            QUrl::toPercentEncoding(this->getName())) +
+                        u"/public_video_stream"_s))
+        .onSuccess([weak = this->weakFromThis()](const NetworkResult &res) {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            auto root = res.parseJson();
+            StreamData d;
+            d.isLive = !root.value("id"_L1).toString().isEmpty() &&
+                       root.value("isOnline"_L1).toBool(true);
+            d.title = root.value("title"_L1).toString();
+            d.viewerCount = static_cast<quint64>(
+                root.value("counters"_L1)
+                    .toObject()
+                    .value("viewers"_L1)
+                    .toVariant()
+                    .toLongLong());
+            self->streamData_ = d;
+            self->streamDataChanged.invoke();
+        })
+        .onError([weak = this->weakFromThis()](const NetworkResult &) {
+            auto self = weak.lock();
+            if (!self)
+            {
+                return;
+            }
+            self->streamData_ = StreamData{};
+            self->streamDataChanged.invoke();
+        })
+        .execute();
 }
 
 VkChannel::~VkChannel()
@@ -480,6 +536,8 @@ void VkChannel::initialize()
 {
     this->addSystemMessage(u"Connecting to VK Video Live chat..."_s);
     this->resolveChannel();
+    this->refreshStreamData();
+    this->streamTimer_.start(60000);
 }
 
 bool VkChannel::canSendMessage() const
@@ -924,6 +982,7 @@ void VkChannel::handlePush(const QJsonObject &push)
             msg.value("textData"_L1).toArray(), id, msg.value("createdAt"_L1));
         if (built)
         {
+            this->noteChatter(built->displayName);
             this->addMessage(built, MessageContext::Original);
         }
         return;
@@ -961,6 +1020,7 @@ void VkChannel::handlePush(const QJsonObject &push)
                                           msg.value("createdAt"_L1));
             if (built)
             {
+                self->noteChatter(built->displayName);
                 self->addMessage(built, MessageContext::Original);
             }
         });
