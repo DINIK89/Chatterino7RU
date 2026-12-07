@@ -465,14 +465,121 @@ QStringList VkChannel::chatters() const
     return this->chatterNames_;
 }
 
-void VkChannel::noteChatter(const QString &nick)
+void VkChannel::noteChatter(const QString &nick, const QString &userID)
 {
-    if (nick.isEmpty() || this->chatterSet_.contains(nick.toLower()))
+    if (nick.isEmpty())
+    {
+        return;
+    }
+    if (!userID.isEmpty() && userID != u"0")
+    {
+        this->nickIds_[nick.toLower()] = userID;
+    }
+    if (this->chatterSet_.contains(nick.toLower()))
     {
         return;
     }
     this->chatterSet_.insert(nick.toLower());
     this->chatterNames_.append(nick);
+}
+
+void VkChannel::moderate(const QString &action, const QString &nick,
+                         int seconds)
+{
+    auto name = nick;
+    if (name.startsWith('@'))
+    {
+        name = name.mid(1);
+    }
+    auto id = this->nickIds_.value(name.toLower());
+    if (id.isEmpty() && name.startsWith(u"id:"))
+    {
+        id = name.mid(3);
+    }
+    if (id.isEmpty())
+    {
+        this->addSystemMessage(u"Can't find " % name %
+                               u" in this chat (they have to write a "
+                               u"message first).");
+        return;
+    }
+
+    auto &auth = getApp()->getVkChatServer()->auth();
+    auto token = auth.manualToken();
+    if (token.isEmpty())
+    {
+        this->addSystemMessage(
+            u"Moderation needs the site login: Settings -> Accounts -> Add "
+            u"-> VK Video -> Log in via live.vkvideo.ru site."_s);
+        return;
+    }
+
+    QUrl url(API_BASE + u"/v1/channel/"_s %
+             QString::fromUtf8(QUrl::toPercentEncoding(this->getName())) %
+             u"/public_video_stream/ban/stream/slot/default"_s);
+
+    auto done = [weak = this->weakFromThis(), action, name](
+                    bool ok, const NetworkResult &res) {
+        auto self = weak.lock();
+        if (!self)
+        {
+            return;
+        }
+        if (ok)
+        {
+            self->addSystemMessage(u"Done: " % action % u' ' % name % u'.');
+            return;
+        }
+        auto desc = res.parseJson().value("error_description"_L1).toString();
+        if (desc.isEmpty())
+        {
+            desc = res.formatError();
+        }
+        self->addSystemMessage(u"Failed to " % action % u' ' % name % u": " %
+                               desc);
+    };
+
+    if (action == u"unban")
+    {
+        QUrlQuery q;
+        q.addQueryItem(u"user_id"_s, id);
+        q.addQueryItem(u"by_stream"_s, u"false"_s);
+        url.setQuery(q);
+        NetworkRequest(url, NetworkRequestType::Delete)
+            .header("Authorization", u"Bearer " + token)
+            .onSuccess([done](const NetworkResult &res) {
+                done(true, res);
+            })
+            .onError([done](const NetworkResult &res) {
+                done(false, res);
+            })
+            .execute();
+        return;
+    }
+
+    QJsonObject body;
+    body.insert("user_id"_L1, id.toLongLong());
+    body.insert("by_stream"_L1, false);
+    if (action == u"ban")
+    {
+        body.insert("is_permanent"_L1, true);
+        body.insert("clean_messages"_L1, true);
+    }
+    else
+    {
+        body.insert("is_permanent"_L1, false);
+        body.insert("period"_L1, seconds);
+    }
+    NetworkRequest(url, NetworkRequestType::Put)
+        .header("Authorization", u"Bearer " + token)
+        .json(body)
+        .onSuccess([done](const NetworkResult &res) {
+            done(true, res);
+        })
+        .onError([done](const NetworkResult &res) {
+            done(false, res);
+        })
+        .execute();
 }
 
 void VkChannel::refreshStreamData()
@@ -982,7 +1089,7 @@ void VkChannel::handlePush(const QJsonObject &push)
             msg.value("textData"_L1).toArray(), id, msg.value("createdAt"_L1));
         if (built)
         {
-            this->noteChatter(built->displayName);
+            this->noteChatter(built->displayName, built->userID);
             this->addMessage(built, MessageContext::Original);
         }
         return;
@@ -1020,7 +1127,7 @@ void VkChannel::handlePush(const QJsonObject &push)
                                           msg.value("createdAt"_L1));
             if (built)
             {
-                self->noteChatter(built->displayName);
+                self->noteChatter(built->displayName, built->userID);
                 self->addMessage(built, MessageContext::Original);
             }
         });

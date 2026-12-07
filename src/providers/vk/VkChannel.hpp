@@ -6,6 +6,7 @@
 
 #include "common/Channel.hpp"
 
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 #include <QString>
@@ -51,6 +52,10 @@ public:
     }
     pajlada::Signals::NoArgSignal streamDataChanged;
 
+    /// Moderation through the site API (needs a moderator login).
+    /// action: "ban", "timeout" or "unban"; seconds only for "timeout".
+    void moderate(const QString &action, const QString &nick, int seconds);
+
     /// Nicknames that wrote in this chat during this session.
     QStringList chatters() const;
 
@@ -71,7 +76,7 @@ public:
 private:
     void resolveChannel();
     void refreshStreamData();
-    void noteChatter(const QString &nick);
+    void noteChatter(const QString &nick, const QString &userID);
     void fetchTokenAndConnect();
     void openSocket(const QString &token);
     void scheduleReconnect();
@@ -83,6 +88,7 @@ private:
     QTimer streamTimer_;
     QSet<QString> chatterSet_;
     QStringList chatterNames_;
+    QHash<QString, QString> nickIds_;
     void postMessage(const QString &text, const QString &streamID);
 
     QString displayName_;

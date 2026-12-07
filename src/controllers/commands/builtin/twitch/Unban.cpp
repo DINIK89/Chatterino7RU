@@ -11,6 +11,7 @@
 #include "controllers/commands/builtin/kick/ModerationActions.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/commands/common/ChannelAction.hpp"
+#include "providers/vk/VkChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 
@@ -88,8 +89,20 @@ void unbanUserByID(const ChannelPtr &channel, const QString &channelID,
 
 namespace chatterino::commands {
 
+using namespace Qt::Literals;
+
 QString unbanUser(const CommandContext &ctx)
 {
+    if (auto *vk = dynamic_cast<VkChannel *>(ctx.channel.get()))
+    {
+        if (ctx.words.size() < 2)
+        {
+            ctx.channel->addSystemMessage(u"Usage: /unban <username>"_s);
+            return {};
+        }
+        vk->moderate(u"unban"_s, ctx.words.at(1), 0);
+        return {};
+    }
     if (ctx.kickChannel)
     {
         return doKickUnban(ctx);

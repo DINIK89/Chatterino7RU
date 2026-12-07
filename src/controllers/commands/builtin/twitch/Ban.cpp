@@ -10,6 +10,7 @@
 #include "controllers/commands/builtin/kick/ModerationActions.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/commands/common/ChannelAction.hpp"
+#include "providers/vk/VkChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -122,8 +123,20 @@ void timeoutUserByID(const ChannelPtr &channel, const QString &channelID,
 
 namespace chatterino::commands {
 
+using namespace Qt::Literals;
+
 QString sendBan(const CommandContext &ctx)
 {
+    if (auto *vk = dynamic_cast<VkChannel *>(ctx.channel.get()))
+    {
+        if (ctx.words.size() < 2)
+        {
+            ctx.channel->addSystemMessage(u"Usage: /ban <username>"_s);
+            return {};
+        }
+        vk->moderate(u"ban"_s, ctx.words.at(1), 0);
+        return {};
+    }
     if (ctx.kickChannel)
     {
         return doKickBan(ctx);
@@ -280,6 +293,39 @@ QString sendBanById(const CommandContext &ctx)
 
 QString sendTimeout(const CommandContext &ctx)
 {
+    if (auto *vk = dynamic_cast<VkChannel *>(ctx.channel.get()))
+    {
+        if (ctx.words.size() < 2)
+        {
+            ctx.channel->addSystemMessage(
+                u"Usage: /timeout <username> [seconds]"_s);
+            return {};
+        }
+        int seconds = 600;
+        if (ctx.words.size() >= 3)
+        {
+            auto spec = ctx.words.at(2);
+            int mult = 1;
+            if (!spec.isEmpty() && !spec.back().isDigit())
+            {
+                auto unit = spec.back().toLower();
+                mult = unit == 'm'   ? 60
+                       : unit == 'h' ? 3600
+                       : unit == 'd' ? 86400
+                       : unit == 'w' ? 604800
+                                     : 1;
+                spec.chop(1);
+            }
+            bool ok = false;
+            int n = spec.toInt(&ok);
+            if (ok && n > 0)
+            {
+                seconds = n * mult;
+            }
+        }
+        vk->moderate(u"timeout"_s, ctx.words.at(1), seconds);
+        return {};
+    }
     if (ctx.kickChannel)
     {
         return doKickTimeout(ctx);
