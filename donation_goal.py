@@ -119,7 +119,17 @@ class Store:
         except (OSError, ValueError):
             self.data = {}
         merge_defaults(self.data, DEFAULT_DATA)
-        merge_defaults(self.data["settings"]["view"], VIEW_DEFAULTS)
+        view = self.data["settings"]["view"]
+        if view.get("show_next") is False:
+            view.setdefault("next_pos", "hidden")
+            view["next_pos"] = "hidden"
+        if view.get("show_list") is False:
+            view["list_pos"] = "hidden"
+        view.pop("show_next", None)
+        view.pop("show_list", None)
+        view.pop("text_shadow", None)
+        view.pop("line_gap", None)
+        merge_defaults(view, VIEW_DEFAULTS)
 
     def save(self):
         with self.lock:
@@ -204,139 +214,207 @@ class Goal:
 
 
 # ======================= ВИД ШКАЛЫ (ОБЩИЙ ДЛЯ ПРЕВЬЮ И OBS) =======================
-# Программа сама считает «сцену»: список простых фигур и надписей. Окно предпросмотра и страница для OBS
-# рисуют одну и ту же сцену, поэтому на экране стрима всё выглядит так же, как в окне программы.
+# Программа считает «сцену»: список фигур и надписей с прозрачностью, градиентами и размытием.
+# Окно предпросмотра и страница для OBS рисуют одну и ту же сцену, поэтому они выглядят одинаково.
 
 SHAPES = [("bar", "Полоса"), ("ring", "Круг")]
 STYLES = [("flat", "Плоская"), ("gradient", "Градиент"), ("glass", "Стекло"), ("neon", "Неон"),
-          ("blocks", "Блоки"), ("thin", "Тонкая линия")]
+          ("blocks", "Блоки"), ("thin", "Тонкая линия с точкой")]
 POSITIONS = [
     ("top-left", "Сверху слева"), ("top-center", "Сверху по центру"), ("top-right", "Сверху справа"),
     ("in-left", "Внутри слева"), ("in-center", "Внутри по центру"), ("in-right", "Внутри справа"),
     ("bottom-left", "Снизу слева"), ("bottom-center", "Снизу по центру"), ("bottom-right", "Снизу справа"),
     ("hidden", "Не показывать"),
 ]
+LIST_POSITIONS = [item for item in POSITIONS if not item[0].startswith("in-")]
+TEXT_FX = [("none", "Без эффекта"), ("shadow", "Тень"), ("glow", "Свечение")]
 FONT_CHOICES = ["Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calibri", "Cambria", "Georgia",
                 "Times New Roman", "Consolas", "Courier New", "Impact", "Comic Sans MS", "Arial Black"]
 
 VIEW_DEFAULTS = {
     "shape": "bar", "style": "flat", "font": "Segoe UI",
-    "width": 700, "padding": 18, "box_radius": 14, "bg_on": True,
-    "bar_height": 26, "ring_size": 200, "ring_thickness": 24,
+    "width": 700, "padding": 18, "box_radius": 14, "bg_on": True, "bg_alpha": 100,
+    "bar_height": 26, "ring_size": 200, "ring_thickness": 24, "bar_stroke": 0, "show_ticks": True,
     "title_size": 26, "amount_size": 22, "percent_size": 18, "next_size": 18, "list_size": 16,
+    "title_bold": True, "amount_bold": True, "next_bold": False, "text_fx": "none", "line_gap_pct": 135,
     "title_pos": "top-left", "current_pos": "top-right", "goal_pos": "top-right", "percent_pos": "hidden",
-    "show_next": True, "show_list": True,
-    "bar2_color": "", "track_color": "", "title_color": "", "amount_color": "",
+    "next_pos": "bottom-left", "list_pos": "bottom-left",
+    "next_label": "Следующая цель", "done_text": "Все цели достигнуты!",
+    "bar2_color": "", "track_color": "", "stroke_color": "",
+    "title_color": "", "amount_color": "", "next_color": "", "list_color": "",
 }
 
 
-def _rrect(x, y, w, h, r, fill, stroke=None, sw=0):
+THEMES = [
+    ("Классика", {"bar_color": "#7c5cff", "bg_color": "#17141f", "text_color": "#ffffff"},
+     {"shape": "bar", "style": "gradient", "bar_height": 26, "bg_on": True, "text_fx": "none", "bar2_color": "",
+      "track_color": "", "bar_stroke": 0}),
+    ("Стекло", {"bar_color": "#6aa8ff", "bg_color": "#1b2338", "text_color": "#ffffff"},
+     {"shape": "bar", "style": "glass", "bar_height": 34, "bg_on": True, "bg_alpha": 55, "text_fx": "shadow",
+      "box_radius": 22, "bar2_color": "", "track_color": "", "bar_stroke": 0}),
+    ("Неон", {"bar_color": "#ff2bd6", "bg_color": "#0b0713", "text_color": "#ffe9fb"},
+     {"shape": "bar", "style": "neon", "bar_height": 22, "bg_on": True, "bg_alpha": 100, "text_fx": "glow",
+      "box_radius": 12, "bar2_color": "", "track_color": "", "bar_stroke": 0}),
+    ("Минимал", {"bar_color": "#ffffff", "bg_color": "#000000", "text_color": "#ffffff"},
+     {"shape": "bar", "style": "thin", "bar_height": 12, "bg_on": False, "text_fx": "shadow", "bar2_color": "",
+      "track_color": "", "bar_stroke": 0}),
+    ("Круг", {"bar_color": "#35e0a1", "bg_color": "#10201c", "text_color": "#ffffff"},
+     {"shape": "ring", "style": "gradient", "ring_size": 220, "ring_thickness": 26, "bg_on": True, "bg_alpha": 100,
+      "text_fx": "none", "bar2_color": "", "track_color": "", "bar_stroke": 0}),
+    ("Блоки", {"bar_color": "#ffb020", "bg_color": "#1c1710", "text_color": "#fff6e0"},
+     {"shape": "bar", "style": "blocks", "bar_height": 28, "bg_on": True, "bg_alpha": 100, "text_fx": "none",
+      "bar2_color": "", "track_color": "", "bar_stroke": 0}),
+]
+
+
+
+def money(value, symbol):
+    return fmt(value) + ((" " + symbol) if symbol.strip() else "")
+
+
+def _num(value):
+    return round(value, 2)
+
+
+def _rrect(x, y, w, h, r, fill="", a=1.0, g=None, stroke="", sa=1.0, sw=0, blur=0):
     w = max(0.0, w)
-    return {"t": "rrect", "x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2),
-            "r": round(max(0.0, min(r, w / 2, h / 2)), 2), "fill": fill, "stroke": stroke or "", "sw": sw}
+    return {"t": "rrect", "x": _num(x), "y": _num(y), "w": _num(w), "h": _num(h),
+            "r": _num(max(0.0, min(r, w / 2, h / 2))), "fill": fill, "a": a, "g": g,
+            "stroke": stroke, "sa": sa, "sw": sw, "blur": blur}
 
 
-def _rect(x, y, w, h, fill):
-    return {"t": "rect", "x": round(x, 2), "y": round(y, 2), "w": round(max(0.0, w), 2), "h": round(h, 2),
-            "fill": fill}
+def _rect(x, y, w, h, fill, a=1.0):
+    return {"t": "rect", "x": _num(x), "y": _num(y), "w": _num(max(0.0, w)), "h": _num(h), "fill": fill, "a": a}
 
 
-def _oval(cx, cy, r, fill):
-    return {"t": "oval", "x": round(cx, 2), "y": round(cy, 2), "r": round(max(0.0, r), 2), "fill": fill}
+def _oval(cx, cy, r, fill, a=1.0, blur=0):
+    return {"t": "oval", "x": _num(cx), "y": _num(cy), "r": _num(max(0.0, r)), "fill": fill, "a": a, "blur": blur}
 
 
-def _sector(cx, cy, r_out, r_in, a0, a1, fill):
-    """Кусок кольца между углами a0 и a1 (градусы, 0 = вверх, по часовой стрелке)."""
-    import math
-    steps = max(1, int(abs(a1 - a0) / 6) + 1)
-    outer, inner = [], []
-    for i in range(steps + 1):
-        a = math.radians(a0 + (a1 - a0) * i / steps - 90)
-        outer += [cx + r_out * math.cos(a), cy + r_out * math.sin(a)]
-        inner = [cx + r_in * math.cos(a), cy + r_in * math.sin(a)] + inner
-    return {"t": "poly", "p": [round(n, 2) for n in outer + inner], "fill": fill}
+def _arc(cx, cy, r, w, a0, a1, color, a=1.0, round_cap=False, blur=0):
+    """Дуга (градусы: 0 = вверх, по часовой стрелке). Нулевая длина не рисуется, но остаётся в списке."""
+    return {"t": "arc", "x": _num(cx), "y": _num(cy), "r": _num(r), "w": _num(w), "a0": _num(a0), "a1": _num(a1),
+            "color": color, "a": a, "round": round_cap, "blur": blur}
 
 
-def _text(x, y, s, size, color, align="left", bold=True):
-    return {"t": "text", "x": round(x, 2), "y": round(y, 2), "s": s, "size": size, "color": color,
-            "align": align, "bold": bold}
+def _text(x, y, s, size, color, align="left", bold=True, fx="none"):
+    return {"t": "text", "x": _num(x), "y": _num(y), "s": s, "size": size, "color": color, "align": align,
+            "bold": bold, "fx": fx}
+
+
+def _vgrad(top, bottom, a_top=1.0, a_bottom=1.0):
+    return {"d": "v", "c": [top, bottom], "a": [a_top, a_bottom]}
+
+
+def _hgrad(left, right):
+    return {"d": "h", "c": [left, right], "a": [1.0, 1.0]}
 
 
 def _bar_items(items, x, y, w, h, pct, style, c):
-    """Полоса: подложка, заполнение и риски ступеней. Число фигур не зависит от процента (нужно для анимации)."""
+    """Полоса. Число фигур зависит только от настроек, а не от процента: так работает плавная анимация."""
     r = h / 2.0
     fw = w * pct
     bar, bar2, track, bg = c["bar"], c["bar2"], c["track"], c["bg"]
-    if style == "neon":
-        for grow, level in ((6, 0.12), (4, 0.22), (2, 0.38)):
-            items.append(_rrect(x - grow, y - grow, (fw + 2 * grow) if fw > 0 else 0, h + 2 * grow, r + grow,
-                                mix(bg, bar, level)))
+    light = mix(bar, "#ffffff", 0.32)
+    sw, scol = c["stroke"], c["stroke_color"]
     if style == "blocks":
         count, gap = 20, 4
         bw = (w - gap * (count - 1)) / count
         filled = int(round(pct * count))
         for i in range(count):
-            items.append(_rrect(x + i * (bw + gap), y, bw, h, 4, bar if i < filled else track))
+            bx = x + i * (bw + gap)
+            if i < filled:
+                items.append(_rrect(bx, y, bw, h, 4, g=_vgrad(light, bar), stroke=scol, sw=sw))
+            else:
+                items.append(_rrect(bx, y, bw, h, 4, track, a=0.9, stroke=scol, sw=sw))
         return
-    if style == "glass":
-        items.append(_rrect(x, y, w, h, r, track, mix(track, "#ffffff", 0.25), 1))
+    if style == "thin":
+        th = 6
+        ty = y + (h - th) / 2.0
+        items.append(_rrect(x, ty, w, th, th / 2.0, track))
+        items.append(_rrect(x, ty, fw, th, th / 2.0, g=_hgrad(bar, bar2)))
+        head = _oval(x + fw, ty + th / 2.0, 0, bar)
+        glow = _oval(x + fw, ty + th / 2.0, 0, bar, 0.85, blur=6)
+        if fw > 0:
+            glow["r"], head["r"] = 11, 6.5
+            head["fill"] = "#ffffff"
+        items.append(glow)
+        items.append(head)
+    elif style == "glass":
+        items.append(_rrect(x, y + 4, w, h, r, "#000000", 0.35, blur=7))
+        items.append(_rrect(x, y, w, h, r, g=_vgrad("#ffffff", "#ffffff", 0.20, 0.07), stroke="#ffffff", sa=0.32,
+                            sw=1))
+        items.append(_rrect(x + 1, y + 1, w - 2, h * 0.34, r, g=_vgrad("#000000", "#000000", 0.18, 0.0)))
+        items.append(_rrect(x, y, fw, h, r, g=_vgrad(light, bar, 0.96, 0.80), stroke="#ffffff", sa=0.55, sw=1))
+        items.append(_rrect(x + 2.5, y + 2, fw - 5, h * 0.44, r * 0.8, g=_vgrad("#ffffff", "#ffffff", 0.62, 0.05)))
+        items.append(_rrect(x + r * 0.6, y + h - 3, fw - r * 1.2, 1.5, 1, "#ffffff", 0.35))
+    elif style == "neon":
+        items.append(_rrect(x, y, w, h, r, "#000000", 0.35, stroke=bar, sa=0.4, sw=1))
+        items.append(_rrect(x, y, fw, h, r, bar, 0.8, blur=11))
+        items.append(_rrect(x, y, fw, h, r, bar, 0.9, blur=4))
+        items.append(_rrect(x, y, fw, h, r, mix(bar, "#ffffff", 0.18)))
+        items.append(_rrect(x + r * 0.6, y + h * 0.24, fw - r * 1.2, max(1.5, h * 0.14), 3, "#ffffff", 0.6))
+    elif style == "gradient":
+        items.append(_rrect(x, y, w, h, r, track, stroke=scol, sw=sw))
+        items.append(_rrect(x, y, fw, h, r, g=_hgrad(bar, bar2)))
     else:
-        items.append(_rrect(x, y, w, h, r, track))
-    if style == "gradient":
-        # скруглённые края рисуем целиком, а переход цвета идёт по прямой части между ними
-        count = 40
+        items.append(_rrect(x, y, w, h, r, track, stroke=scol, sw=sw))
         items.append(_rrect(x, y, fw, h, r, bar))
-        cap = min(r, fw / 2.0)
-        items.append(_oval(x + fw - cap, y + h / 2.0, cap if fw > 0 else 0, mix(bar, bar2, 1.0)))
-        span = max(0.0, fw - 2 * r)
-        for i in range(count):
-            items.append(_rect(x + r + span * i / count, y, span / count + 0.8 if span > 0 else 0, h,
-                               mix(bar, bar2, (r + span * (i + 0.5) / count) / fw if fw > 0 else 0)))
-    else:
-        items.append(_rrect(x, y, fw, h, r, bar))
-    if style == "glass":
-        items.append(_rrect(x + 3, y + 3, fw - 6, h * 0.34, r, mix(bar, "#ffffff", 0.45)))
     for amount in c["ticks"]:
-        items.append(_rect(x + w * amount - 1.5, y, 3, h, mix(bg, "#000000", 0.6)))
-
-
-def math_sqrt(value):
-    return value ** 0.5
+        items.append(_rect(x + w * amount - 1.5, y, 3, h, "#000000", 0.5))
 
 
 def _ring_items(items, cx, cy, r_out, th, pct, style, c):
-    bar, bar2, track, bg = c["bar"], c["bar2"], c["track"], c["bg"]
-    r_in = r_out - th
+    bar, bar2, track = c["bar"], c["bar2"], c["track"]
+    light = mix(bar, "#ffffff", 0.32)
     mid = r_out - th / 2.0
-    seg = 72
-    span = 360.0 * pct
+    end = 360.0 * pct
     if style == "blocks":
         count, gap = 24, 3.0
         filled = int(round(pct * count))
         each = 360.0 / count
         for i in range(count):
-            items.append(_sector(cx, cy, r_out, r_in, i * each + gap / 2, (i + 1) * each - gap / 2,
-                                 bar if i < filled else track))
+            items.append(_arc(cx, cy, mid, th, i * each + gap / 2, (i + 1) * each - gap / 2,
+                              bar if i < filled else track, 1.0 if i < filled else 0.9))
+        return
+    if style == "thin":
+        th = 6
+        mid = r_out - th / 2.0
+        items.append(_arc(cx, cy, mid, th, 0, 360, track))
+        items.append(_arc(cx, cy, mid, th, 0, end, bar, 1.0, True))
+        import math
+        angle = math.radians(end - 90)
+        hx, hy = cx + mid * math.cos(angle), cy + mid * math.sin(angle)
+        items.append(_oval(hx, hy, 11 if pct > 0 else 0, bar, 0.85, blur=6))
+        items.append(_oval(hx, hy, 6.5 if pct > 0 else 0, "#ffffff"))
+        return
+    if style == "glass":
+        items.append(_arc(cx, cy + 4, mid, th, 0, 360, "#000000", 0.30, False, blur=7))
+        items.append(_arc(cx, cy, mid, th, 0, 360, "#ffffff", 0.13))
+        items.append(_arc(cx, cy, r_out - 0.5, 1, 0, 360, "#ffffff", 0.30))
+        items.append(_arc(cx, cy, r_out - th + 0.5, 1, 0, 360, "#ffffff", 0.22))
+        items.append(_arc(cx, cy, mid, th, 0, end, mix(bar, "#ffffff", 0.12), 0.88, True))
+        items.append(_arc(cx, cy, mid + th * 0.2, th * 0.3, 0, end, "#ffffff", 0.40, True))
         return
     if style == "neon":
-        for grow, level in ((6, 0.12), (4, 0.22), (2, 0.38)):
-            for i in range(seg):
-                items.append(_sector(cx, cy, r_out + grow, r_in - grow, span * i / seg, span * (i + 1) / seg + 0.6,
-                                     mix(bg, bar, level)))
-    for i in range(seg):
-        items.append(_sector(cx, cy, r_out, r_in, 360.0 * i / seg, 360.0 * (i + 1) / seg + 0.6, track))
-    for i in range(seg):
-        color = mix(bar, bar2, i / (seg - 1)) if style == "gradient" else bar
-        items.append(_sector(cx, cy, r_out, r_in, span * i / seg, span * (i + 1) / seg + 0.6, color))
-    if style == "glass":
-        for i in range(seg):
-            items.append(_sector(cx, cy, r_out - 2, r_out - th * 0.38, span * i / seg, span * (i + 1) / seg + 0.6,
-                                 mix(bar, "#ffffff", 0.42)))
-    import math
-    end = math.radians(span - 90)
-    items.append(_oval(cx, cy - mid, th / 2.0 if pct > 0 else 0, bar))
-    items.append(_oval(cx + mid * math.cos(end), cy + mid * math.sin(end), th / 2.0 if pct > 0 else 0,
-                       bar2 if style == "gradient" else bar))
+        items.append(_arc(cx, cy, mid, th * 0.55, 0, 360, "#000000", 0.4))
+        items.append(_arc(cx, cy, mid, th * 1.5, 0, end, bar, 0.8, True, blur=11))
+        items.append(_arc(cx, cy, mid, th * 1.1, 0, end, bar, 0.9, True, blur=4))
+        items.append(_arc(cx, cy, mid, th * 0.8, 0, end, mix(bar, "#ffffff", 0.2), 1.0, True))
+        items.append(_arc(cx, cy, mid, max(1.5, th * 0.2), 0, end, "#ffffff", 0.6, True))
+        return
+    items.append(_arc(cx, cy, mid, th, 0, 360, track))
+    if style == "gradient":
+        count = 60
+        for i in range(count):
+            items.append(_arc(cx, cy, mid, th, end * i / count, min(end, end * (i + 1) / count + 0.8),
+                              mix(bar, bar2, i / (count - 1))))
+        import math
+        angle = math.radians(end - 90)
+        items.append(_oval(cx, cy - mid, th / 2.0 if pct > 0 else 0, bar))
+        items.append(_oval(cx + mid * math.cos(angle), cy + mid * math.sin(angle), th / 2.0 if pct > 0 else 0, bar2))
+    else:
+        items.append(_arc(cx, cy, mid, th, 0, end, bar, 1.0, True))
 
 
 def build_scene(snap, view):
@@ -354,116 +432,125 @@ def build_scene(snap, view):
         "bar": bar, "bg": bg,
         "bar2": v["bar2_color"] or mix(bar, "#ffffff", 0.38),
         "track": v["track_color"] or mix(bg, fg, 0.2),
-        "ticks": [t["amount"] / goal for t in snap["tiers"] if goal > 0 and t["amount"] < goal] if not ring else [],
+        "stroke": int(v["bar_stroke"]), "stroke_color": v["stroke_color"] or mix(bg, fg, 0.45),
+        "ticks": ([t["amount"] / goal for t in snap["tiers"] if goal > 0 and t["amount"] < goal]
+                  if (not ring and v["show_ticks"]) else []),
     }
+    fx = v["text_fx"]
+    gap_k = int(v["line_gap_pct"]) / 100.0
+    tiers = snap["tiers"]
+    upcoming = [t for t in tiers if not t["done"]]
+    if not tiers:
+        next_text = ""
+    elif upcoming:
+        label = v["next_label"].strip()
+        body = "%s (%s)" % (upcoming[0]["name"], money(upcoming[0]["amount"], symbol))
+        next_text = ("%s: %s" % (label, body)) if label else body
+    else:
+        next_text = v["done_text"]
     texts = {
-        "title": (snap["title"], v["title_size"], v["title_color"] or fg),
-        "current": ("%s %s" % (fmt(total), symbol), v["amount_size"], v["amount_color"] or fg),
-        "goal": (("%s %s" % (fmt(goal), symbol)) if goal > 0 else "", v["amount_size"], v["amount_color"] or fg),
-        "percent": ("%d%%" % round(pct * 100), v["percent_size"], v["amount_color"] or fg),
+        "title": (snap["title"], v["title_size"], v["title_color"] or fg, v["title_bold"]),
+        "current": (money(total, symbol), v["amount_size"], v["amount_color"] or fg, v["amount_bold"]),
+        "goal": (money(goal, symbol) if goal > 0 else "", v["amount_size"], v["amount_color"] or fg, v["amount_bold"]),
+        "percent": ("%d%%" % round(pct * 100), v["percent_size"], v["amount_color"] or fg, v["amount_bold"]),
+        "next": (next_text, v["next_size"], v["next_color"] or fg, v["next_bold"]),
     }
+    rows = []
+    for tier in tiers:
+        rows.append(("%s — %s" % (money(tier["amount"], symbol), tier["name"]), v["list_size"],
+                     v["list_color"] or (bar if tier["done"] else mix(bg, fg, 0.75)), tier["done"],
+                     bar if tier["done"] else mix(bg, fg, 0.6), tier["done"]))
     place = {}
-    for key in ("title", "current", "goal", "percent"):
+    for key in ("title", "current", "goal", "percent", "next"):
         pos = v[key + "_pos"]
         if pos != "hidden" and texts[key][0].strip():
             place.setdefault(pos, []).append(key)
+    list_pos = v["list_pos"] if rows and v["list_pos"] != "hidden" else None
 
-    def slot(pos):
-        keys = place.get(pos)
-        if not keys:
-            return None
-        parts, size, color, i = [], 0, None, 0
+    def lines(pos, stacked=False):
+        keys = place.get(pos, [])
+        out, parts, i = [], [], 0
         while i < len(keys):
             key = keys[i]
             if key == "current" and i + 1 < len(keys) and keys[i + 1] == "goal":
-                parts.append("%s / %s %s" % (fmt(total), fmt(goal), symbol))
+                if stacked:
+                    out.append((texts["current"][0], texts["current"][1], texts["current"][2], texts["current"][3]))
+                    out.append(("из " + texts["goal"][0], max(10, int(texts["goal"][1] * 0.7)), texts["goal"][2],
+                                texts["goal"][3]))
+                else:
+                    parts.append(("%s / %s" % (fmt(total), money(goal, symbol)), texts["current"]))
                 i += 2
+                continue
+            if stacked:
+                out.append(texts[key])
             else:
-                parts.append(texts[key][0])
-                i += 1
-            size = max(size, texts[key][1])
-            color = color or texts[key][2]
-        return {"s": "   ".join(parts), "size": size, "color": color}
+                parts.append((texts[key][0], texts[key]))
+            i += 1
+        if parts:
+            first = parts[0][1]
+            out.insert(0, ("   ".join(p[0] for p in parts), max(p[1][1] for p in parts), first[2], first[3]))
+        if pos == list_pos:
+            out += rows
+        return out
 
     def zone_height(zone):
-        sizes = [slot("%s-%s" % (zone, side))["size"] for side in ("left", "center", "right")
-                 if slot("%s-%s" % (zone, side))]
-        return max(sizes) * 1.35 if sizes else 0
+        heights = [sum(line[1] * gap_k for line in lines("%s-%s" % (zone, side)))
+                   for side in ("left", "center", "right")]
+        return max(heights)
 
-    def emit_zone(items, zone, cy, left, right):
+    def emit_zone(items, zone, top, left, right):
         for side, x, align in (("left", left, "left"), ("center", (left + right) / 2.0, "center"),
                                ("right", right, "right")):
-            info = slot("%s-%s" % (zone, side))
-            if info:
-                items.append(_text(x, cy, info["s"], info["size"], info["color"], align))
+            y = top
+            for line in lines("%s-%s" % (zone, side)):
+                text, size, color, bold = line[:4]
+                mid_y = y + size * gap_k / 2.0
+                if len(line) > 4 and align == "left":
+                    dot = size * 0.26
+                    if line[5]:
+                        items.append(_oval(x + dot + 1, mid_y, dot, line[4]))
+                    else:
+                        items.append(_arc(x + dot + 1, mid_y, dot - 1, 2, 0, 360, line[4]))
+                    items.append(_text(x + size * 0.9, mid_y, text, size, color, align, bold, fx))
+                else:
+                    items.append(_text(x, mid_y, text, size, color, align, bold, fx))
+                y += size * gap_k
 
     items = []
     y = pad
-    top_h = zone_height("top")
-    bottom_h = zone_height("bottom")
-    in_h = zone_height("in")
+    top_h, bottom_h, in_h = zone_height("top"), zone_height("bottom"), zone_height("in")
     gap = 8
     if top_h:
-        emit_zone(items, "top", y + top_h / 2.0, pad, width - pad)
+        emit_zone(items, "top", y, pad, width - pad)
         y += top_h + gap
     if not ring:
         bar_h = 6 if style == "thin" else int(v["bar_height"])
         region = max(bar_h, in_h + 8 if in_h else 0)
         _bar_items(items, pad, y + (region - bar_h) / 2.0, width - 2 * pad, bar_h, pct, style, paint)
         if in_h:
-            emit_zone(items, "in", y + region / 2.0, pad + 12, width - pad - 12)
+            emit_zone(items, "in", y + (region - in_h) / 2.0, pad + 12, width - pad - 12)
         y += region
     else:
         diameter = int(v["ring_size"])
         thickness = 6 if style == "thin" else int(v["ring_thickness"])
         cx, cy = width / 2.0, y + diameter / 2.0
         _ring_items(items, cx, cy, diameter / 2.0, thickness, pct, style, paint)
-        lines = []
+        stack = []
         for side in ("left", "center", "right"):
-            keys = place.get("in-" + side, [])
-            i = 0
-            while i < len(keys):
-                key = keys[i]
-                if key == "current" and i + 1 < len(keys) and keys[i + 1] == "goal":
-                    lines.append({"s": texts["current"][0], "size": texts["current"][1], "color": texts["current"][2]})
-                    lines.append({"s": "из " + texts["goal"][0], "size": max(10, int(texts["goal"][1] * 0.7)),
-                                  "color": texts["goal"][2]})
-                    i += 2
-                else:
-                    lines.append({"s": texts[key][0], "size": texts[key][1], "color": texts[key][2]})
-                    i += 1
-        stack = sum(line["size"] * 1.35 for line in lines)
-        top = cy - stack / 2.0
-        for line in lines:
-            items.append(_text(cx, top + line["size"] * 0.675, line["s"], line["size"], line["color"], "center"))
-            top += line["size"] * 1.35
+            stack += lines("in-" + side, stacked=True)
+        top = cy - sum(line[1] * gap_k for line in stack) / 2.0
+        for line in stack:
+            text, size, color, bold = line[:4]
+            items.append(_text(cx, top + size * gap_k / 2.0, text, size, color, "center", bold, fx))
+            top += size * gap_k
         y += diameter
     if bottom_h:
         y += gap
-        emit_zone(items, "bottom", y + bottom_h / 2.0, pad, width - pad)
+        emit_zone(items, "bottom", y, pad, width - pad)
         y += bottom_h
-    align, ax = ("center", width / 2.0) if ring else ("left", pad)
-    tiers = snap["tiers"]
-    if v["show_next"] and tiers:
-        upcoming = [t for t in tiers if not t["done"]]
-        if upcoming:
-            line = "Следующая цель: %s (%s %s)" % (upcoming[0]["name"], fmt(upcoming[0]["amount"]), symbol)
-        else:
-            line = "Все цели достигнуты!"
-        y += 12 + v["next_size"] * 0.7
-        items.append(_text(ax, y, line, v["next_size"], fg, align, False))
-        y += v["next_size"] * 0.7
-    if v["show_list"] and tiers:
-        y += 6
-        for tier in tiers:
-            y += v["list_size"] * 0.75
-            mark = "✔ " if tier["done"] else "○ "
-            items.append(_text(ax, y, "%s%s %s — %s" % (mark, fmt(tier["amount"]), symbol, tier["name"]),
-                               v["list_size"], bar if tier["done"] else mix(bg, fg, 0.75), align, tier["done"]))
-            y += v["list_size"] * 0.75
     height = int(round(y + pad))
     if v["bg_on"]:
-        items.insert(0, _rrect(0, 0, width, height, int(v["box_radius"]), bg))
+        items.insert(0, _rrect(0, 0, width, height, int(v["box_radius"]), bg, int(v["bg_alpha"]) / 100.0))
     return {"w": width, "h": height, "font": v["font"], "items": items}
 
 
@@ -498,11 +585,14 @@ function mixItem(a, b, t) {
   for (var k in b) {
     var x = a[k], y = b[k];
     if (typeof y === "number" && typeof x === "number") { o[k] = lerp(x, y, t); }
-    else if (Array.isArray(y) && Array.isArray(x) && x.length === y.length) {
-      o[k] = y.map(function (v, i) { return typeof v === "number" ? lerp(x[i], v, t) : v; });
-    } else { o[k] = y; }
+    else { o[k] = y; }
   }
   return o;
+}
+
+function rgba(hex, a) {
+  var n = parseInt(hex.slice(1), 16);
+  return "rgba(" + (n >> 16) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
 }
 
 function rr(x, y, w, h, r) {
@@ -516,6 +606,57 @@ function rr(x, y, w, h, r) {
   ctx.closePath();
 }
 
+function paintOf(it) {
+  var g = it.g;
+  if (!g) { return rgba(it.fill, it.a); }
+  var grad = g.d === "v" ? ctx.createLinearGradient(0, it.y, 0, it.y + it.h)
+                         : ctx.createLinearGradient(it.x, 0, it.x + it.w, 0);
+  grad.addColorStop(0, rgba(g.c[0], g.a[0]));
+  grad.addColorStop(1, rgba(g.c[1], g.a[1]));
+  return grad;
+}
+
+function drawItem(it, family) {
+  ctx.save();
+  if (it.blur) { ctx.filter = "blur(" + it.blur + "px)"; }
+  if (it.t === "rrect") {
+    if (it.w > 0) {
+      rr(it.x, it.y, it.w, it.h, it.r);
+      ctx.fillStyle = paintOf(it);
+      if (it.fill || it.g) { ctx.fill(); }
+      if (it.stroke && it.sw) {
+        var s = it.sw / 2;
+        rr(it.x + s, it.y + s, it.w - it.sw, it.h - it.sw, it.r - s);
+        ctx.strokeStyle = rgba(it.stroke, it.sa); ctx.lineWidth = it.sw; ctx.stroke();
+      }
+    }
+  } else if (it.t === "rect") {
+    if (it.w > 0) { ctx.fillStyle = rgba(it.fill, it.a); ctx.fillRect(it.x, it.y, it.w, it.h); }
+  } else if (it.t === "oval") {
+    if (it.r > 0) { ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, 6.2832); ctx.fillStyle = rgba(it.fill, it.a); ctx.fill(); }
+  } else if (it.t === "arc") {
+    if (Math.abs(it.a1 - it.a0) > 0.01) {
+      var k = Math.PI / 180;
+      ctx.beginPath();
+      ctx.arc(it.x, it.y, it.r, (it.a0 - 90) * k, (it.a1 - 90) * k);
+      ctx.lineWidth = it.w; ctx.lineCap = it.round ? "round" : "butt";
+      ctx.strokeStyle = rgba(it.color, it.a); ctx.stroke();
+    }
+  } else if (it.t === "text") {
+    ctx.font = (it.bold ? "700 " : "400 ") + it.size + "px " + family;
+    ctx.textAlign = it.align; ctx.textBaseline = "middle";
+    if (it.fx === "shadow") {
+      ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.fillText(it.s, it.x + 1.5, it.y + 2);
+    } else if (it.fx === "glow") {
+      ctx.filter = "blur(" + Math.max(3, it.size * 0.22) + "px)";
+      ctx.fillStyle = rgba(it.color, 0.9); ctx.fillText(it.s, it.x, it.y);
+      ctx.filter = "none";
+    }
+    ctx.fillStyle = it.color; ctx.fillText(it.s, it.x, it.y);
+  }
+  ctx.restore();
+}
+
 function draw(scene) {
   var dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(scene.w * dpr) || cv.height !== Math.round(scene.h * dpr)) {
@@ -527,27 +668,7 @@ function draw(scene) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, scene.w, scene.h);
   var family = '"' + scene.font + '", "Segoe UI", Arial, sans-serif';
-  scene.items.forEach(function (it) {
-    if (it.t === "rrect") {
-      rr(it.x, it.y, it.w, it.h, it.r);
-      ctx.fillStyle = it.fill; ctx.fill();
-      if (it.stroke && it.sw) { ctx.strokeStyle = it.stroke; ctx.lineWidth = it.sw; ctx.stroke(); }
-    } else if (it.t === "rect") {
-      ctx.fillStyle = it.fill; ctx.fillRect(it.x, it.y, it.w, it.h);
-    } else if (it.t === "oval") {
-      if (it.r > 0) { ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, 6.2832); ctx.fillStyle = it.fill; ctx.fill(); }
-    } else if (it.t === "poly") {
-      ctx.beginPath();
-      for (var i = 0; i < it.p.length; i += 2) {
-        if (i === 0) { ctx.moveTo(it.p[i], it.p[i + 1]); } else { ctx.lineTo(it.p[i], it.p[i + 1]); }
-      }
-      ctx.closePath(); ctx.fillStyle = it.fill; ctx.fill();
-    } else if (it.t === "text") {
-      ctx.font = (it.bold ? "700 " : "400 ") + it.size + "px " + family;
-      ctx.textAlign = it.align; ctx.textBaseline = "middle"; ctx.fillStyle = it.color;
-      ctx.fillText(it.s, it.x, it.y);
-    }
-  });
+  scene.items.forEach(function (it) { drawItem(it, family); });
 }
 
 function sameShape(a, b) {
@@ -1111,75 +1232,259 @@ class Bar(tk.Canvas):
                              fill=color, anchor=anchor, font=("Segoe UI", 10, "bold"))
 
 
+# ======================= РИСОВАНИЕ СЦЕНЫ В ОКНЕ ПРОГРАММЫ (PILLOW) =======================
+
+_FONT_FILES = []
+_FONT_CACHE = {}
+
+
+def _font_index():
+    """Имена шрифтов Windows -> файлы. На других системах просим fontconfig."""
+    if _FONT_FILES:
+        return _FONT_FILES[0]
+    index = {}
+    try:
+        import winreg
+        import re
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                key = winreg.OpenKey(root, r"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts")
+            except OSError:
+                continue
+            position = 0
+            while True:
+                try:
+                    name, value, _kind = winreg.EnumValue(key, position)
+                except OSError:
+                    break
+                position += 1
+                clean = re.sub(r"\\s*\\((TrueType|OpenType)\\)\\s*$", "", name).strip().lower()
+                path = value if os.path.isabs(value) else os.path.join(os.environ.get("WINDIR", "C:\\\\Windows"),
+                                                                       "Fonts", value)
+                for part in clean.split(" & "):
+                    index[part.strip()] = path
+    except ImportError:
+        pass
+    _FONT_FILES.append(index)
+    return index
+
+
+def pil_font(family, bold, pixels):
+    from PIL import ImageFont
+    key = (family, bool(bold), pixels)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    index = _font_index()
+    names = [family.lower() + " bold", family.lower()] if bold else [family.lower(), family.lower() + " regular"]
+    candidates = [index[n] for n in names if n in index]
+    if not candidates and not index:
+        try:
+            import subprocess
+            found = subprocess.run(["fc-match", "-f", "%{file}", family + (":bold" if bold else "")],
+                                   capture_output=True, text=True, timeout=5).stdout.strip()
+            if found:
+                candidates.append(found)
+        except Exception:
+            pass
+    for fallback in ("segoe ui bold" if bold else "segoe ui", "arial bold" if bold else "arial"):
+        if fallback in index:
+            candidates.append(index[fallback])
+    result = None
+    for path in candidates:
+        try:
+            result = ImageFont.truetype(path, pixels)
+            break
+        except OSError:
+            continue
+    if result is None:
+        try:
+            result = ImageFont.load_default(pixels)
+        except TypeError:
+            result = ImageFont.load_default()
+    _FONT_CACHE[key] = result
+    return result
+
+
+def render_scene_image(scene, scale=1.0, supersample=2):
+    """Рисует сцену с настоящим сглаживанием: в увеличенном размере, потом уменьшает."""
+    import math
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    k = scale * supersample
+    width, height = max(1, int(round(scene["w"] * k))), max(1, int(round(scene["h"] * k)))
+    base = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+
+    def rgb(color):
+        number = int(color[1:], 16)
+        return (number >> 16, (number >> 8) & 255, number & 255)
+
+    def rgba(color, alpha):
+        return rgb(color) + (int(round(max(0.0, min(1.0, alpha)) * 255)),)
+
+    def composite(box, draw_fn, blur=0):
+        """Рисует на маленьком прозрачном слое по рамке box (x0, y0, x1, y1), размывает и кладёт на холст."""
+        margin = int(blur * k * 3) + 3
+        x0, y0 = max(0, int(box[0]) - margin), max(0, int(box[1]) - margin)
+        x1, y1 = min(width, int(box[2]) + margin + 1), min(height, int(box[3]) + margin + 1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        layer = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+        draw_fn(layer, ImageDraw.Draw(layer), -x0, -y0)
+        if blur:
+            layer = layer.filter(ImageFilter.GaussianBlur(blur * k))
+        base.alpha_composite(layer, (x0, y0))
+
+    def gradient_image(size, spec):
+        w, h = size
+        vertical = spec["d"] == "v"
+        count = h if vertical else w
+        c0, c1 = rgb(spec["c"][0]), rgb(spec["c"][1])
+        a0, a1 = spec["a"]
+        data = []
+        for i in range(max(1, count)):
+            t = i / max(1, count - 1)
+            data.append(tuple(int(round(c0[j] + (c1[j] - c0[j]) * t)) for j in range(3)) +
+                        (int(round((a0 + (a1 - a0) * t) * 255)),))
+        strip = Image.new("RGBA", (1, count) if vertical else (count, 1))
+        strip.putdata(data)
+        return strip.resize((w, h), Image.NEAREST)
+
+    for it in scene["items"]:
+        kind = it["t"]
+        blur = it.get("blur", 0)
+        if kind == "rrect":
+            x, y, w, h, r = (it[n] * k for n in ("x", "y", "w", "h", "r"))
+            if w < 1:
+                continue
+
+            def draw_rrect(layer, d, ox, oy, it=it, x=x, y=y, w=w, h=h, r=r):
+                box = [x + ox, y + oy, x + ox + w - 1, y + oy + h - 1]
+                if it["g"]:
+                    size = (int(round(w)), int(round(h)))
+                    mask = Image.new("L", size, 0)
+                    ImageDraw.Draw(mask).rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], r, fill=255)
+                    grad = gradient_image(size, it["g"])
+                    grad.putalpha(ImageChops.multiply(grad.getchannel("A"), mask))
+                    layer.alpha_composite(grad, (int(round(box[0])), int(round(box[1]))))
+                elif it["fill"]:
+                    d.rounded_rectangle(box, r, fill=rgba(it["fill"], it["a"]))
+                if it["stroke"] and it["sw"]:
+                    ring = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+                    ImageDraw.Draw(ring).rounded_rectangle(box, r, outline=rgba(it["stroke"], it["sa"]),
+                                                           width=max(1, int(round(it["sw"] * k))))
+                    layer.alpha_composite(ring)
+
+            composite((x, y, x + w, y + h), draw_rrect, blur)
+        elif kind == "rect":
+            x, y, w, h = (it[n] * k for n in ("x", "y", "w", "h"))
+            if w < 0.5:
+                continue
+            composite((x, y, x + w, y + h),
+                      lambda layer, d, ox, oy, it=it, x=x, y=y, w=w, h=h:
+                      d.rectangle([x + ox, y + oy, x + ox + w - 1, y + oy + h - 1], fill=rgba(it["fill"], it["a"])))
+        elif kind == "oval":
+            cx, cy, r = it["x"] * k, it["y"] * k, it["r"] * k
+            if r <= 0:
+                continue
+            composite((cx - r, cy - r, cx + r, cy + r),
+                      lambda layer, d, ox, oy, it=it, cx=cx, cy=cy, r=r:
+                      d.ellipse([cx + ox - r, cy + oy - r, cx + ox + r, cy + oy + r], fill=rgba(it["fill"], it["a"])),
+                      blur)
+        elif kind == "arc":
+            if abs(it["a1"] - it["a0"]) < 0.01:
+                continue
+            cx, cy, mid, thick = it["x"] * k, it["y"] * k, it["r"] * k, it["w"] * k
+            outer, inner = mid + thick / 2.0, max(0.0, mid - thick / 2.0)
+
+            def draw_arc(layer, d, ox, oy, it=it, cx=cx, cy=cy, mid=mid, thick=thick, outer=outer, inner=inner):
+                steps = max(2, int(abs(it["a1"] - it["a0"]) / 1.2))
+                top, bottom = [], []
+                for i in range(steps + 1):
+                    angle = math.radians(it["a0"] + (it["a1"] - it["a0"]) * i / steps - 90)
+                    top.append((cx + ox + outer * math.cos(angle), cy + oy + outer * math.sin(angle)))
+                    bottom.append((cx + ox + inner * math.cos(angle), cy + oy + inner * math.sin(angle)))
+                fill = rgba(it["color"], it["a"])
+                d.polygon(top + bottom[::-1], fill=fill)
+                if it["round"]:
+                    for deg in (it["a0"], it["a1"]):
+                        angle = math.radians(deg - 90)
+                        px, py = cx + ox + mid * math.cos(angle), cy + oy + mid * math.sin(angle)
+                        d.ellipse([px - thick / 2, py - thick / 2, px + thick / 2, py + thick / 2], fill=fill)
+
+            composite((cx - outer - thick, cy - outer - thick, cx + outer + thick, cy + outer + thick), draw_arc,
+                      blur)
+        elif kind == "text":
+            pixels = max(6, int(round(it["size"] * k)))
+            font = pil_font(scene["font"], it["bold"], pixels)
+            anchor = {"left": "lm", "center": "mm", "right": "rm"}[it["align"]]
+            tx, ty = it["x"] * k, it["y"] * k
+            span = font.getlength(it["s"]) if hasattr(font, "getlength") else pixels * len(it["s"])
+
+            def draw_text(layer, d, ox, oy, it=it, tx=tx, ty=ty, font=font, anchor=anchor, shadow=0, glow=False):
+                if shadow:
+                    d.text((tx + ox + 1.5 * k, ty + oy + 2 * k), it["s"], font=font, fill=(0, 0, 0, 166),
+                           anchor=anchor)
+                else:
+                    d.text((tx + ox, ty + oy), it["s"], font=font,
+                           fill=rgba(it["color"], 0.9 if glow else 1.0), anchor=anchor)
+
+            box = (tx - span - pixels, ty - pixels * 1.5, tx + span + pixels, ty + pixels * 1.5)
+            if it["fx"] == "shadow":
+                composite(box, lambda layer, d, ox, oy: draw_text(layer, d, ox, oy, shadow=1))
+            elif it["fx"] == "glow":
+                composite(box, lambda layer, d, ox, oy: draw_text(layer, d, ox, oy, glow=True),
+                          max(3.0, it["size"] * 0.22))
+            composite(box, lambda layer, d, ox, oy: draw_text(layer, d, ox, oy))
+    target = (max(1, int(round(scene["w"] * scale))), max(1, int(round(scene["h"] * scale))))
+    return base.resize(target, Image.LANCZOS) if supersample != 1 else base
+
+
 class ScenePreview(tk.Canvas):
-    """Предпросмотр шкалы: рисует ту же сцену, что и страница для OBS."""
+    """Предпросмотр шкалы: та же сцена, что в OBS, нарисованная со сглаживанием."""
 
     def __init__(self, master, height=270):
         tk.Canvas.__init__(self, master, height=height, bg=C["card2"], highlightthickness=0, bd=0)
         self.scene = None
-        self.bind("<Configure>", lambda event: self.redraw())
+        self._photo = None
+        self._job = None
+        self._checker = {}
+        self.bind("<Configure>", lambda event: self.schedule())
+
+    def schedule(self):
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(60, self.redraw)
 
     def show(self, scene):
         self.scene = scene
-        self.redraw()
+        self.schedule()
 
-    @staticmethod
-    def _round_points(x, y, w, h, r):
-        import math
-        r = max(0.0, min(r, w / 2.0, h / 2.0))
-        points = []
-        for cx, cy, start in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0),
-                              (x + r, y + h - r, 90), (x + r, y + r, 180)):
-            for k in range(7):
-                a = math.radians(start + k * 15)
-                points += [cx + r * math.cos(a), cy + r * math.sin(a)]
-        return points
+    def backdrop(self, cw, ch):
+        from PIL import Image, ImageDraw
+        if (cw, ch) not in self._checker:
+            self._checker = {(cw, ch): None}
+            image = Image.new("RGBA", (cw, ch), (27, 25, 32, 255))
+            draw = ImageDraw.Draw(image)
+            for row in range(ch // 14 + 1):
+                for col in range(cw // 14 + 1):
+                    if (row + col) % 2:
+                        draw.rectangle([col * 14, row * 14, col * 14 + 13, row * 14 + 13], fill=(34, 31, 39, 255))
+            self._checker[(cw, ch)] = image
+        return self._checker[(cw, ch)]
 
     def redraw(self):
-        self.delete("all")
+        self._job = None
         cw, ch = self.winfo_width(), self.winfo_height()
-        if cw < 40 or ch < 40:
-            return
-        square = 14
-        for row in range(ch // square + 1):
-            for col in range(cw // square + 1):
-                shade = "#1b1920" if (row + col) % 2 else "#211f27"
-                self.create_rectangle(col * square, row * square, (col + 1) * square, (row + 1) * square,
-                                      fill=shade, outline="")
         scene = self.scene
-        if not scene:
+        if cw < 40 or ch < 40 or not scene:
             return
-        scale = min((cw - 24) / scene["w"], (ch - 24) / scene["h"], 1.6)
-        ox = (cw - scene["w"] * scale) / 2.0
-        oy = (ch - scene["h"] * scale) / 2.0
-        for it in scene["items"]:
-            kind = it["t"]
-            if kind == "rrect":
-                if it["w"] * scale < 0.5:
-                    continue
-                points = self._round_points(ox + it["x"] * scale, oy + it["y"] * scale, it["w"] * scale,
-                                            it["h"] * scale, it["r"] * scale)
-                self.create_polygon(points, fill=it["fill"], outline=it["stroke"] or "", width=it["sw"] or 0)
-            elif kind == "rect":
-                if it["w"] * scale < 0.2:
-                    continue
-                self.create_rectangle(ox + it["x"] * scale, oy + it["y"] * scale,
-                                      ox + (it["x"] + it["w"]) * scale, oy + (it["y"] + it["h"]) * scale,
-                                      fill=it["fill"], outline="")
-            elif kind == "oval":
-                if it["r"] <= 0:
-                    continue
-                cx, cy, r = ox + it["x"] * scale, oy + it["y"] * scale, it["r"] * scale
-                self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=it["fill"], outline="")
-            elif kind == "poly":
-                points = [ox + n * scale if i % 2 == 0 else oy + n * scale for i, n in enumerate(it["p"])]
-                self.create_polygon(points, fill=it["fill"], outline="")
-            elif kind == "text":
-                pixels = max(6, int(round(it["size"] * scale)))
-                weight = "bold" if it["bold"] else "normal"
-                anchor = {"left": "w", "center": "center", "right": "e"}[it["align"]]
-                self.create_text(ox + it["x"] * scale, oy + it["y"] * scale, text=it["s"], fill=it["color"],
-                                 anchor=anchor, font=(scene["font"], -pixels, weight))
+        from PIL import ImageTk
+        scale = min((cw - 24) / scene["w"], (ch - 24) / scene["h"], 1.5)
+        picture = render_scene_image(scene, scale, 2)
+        canvas = self.backdrop(cw, ch).copy()
+        canvas.alpha_composite(picture, ((cw - picture.width) // 2, (ch - picture.height) // 2))
+        self._photo = ImageTk.PhotoImage(canvas.convert("RGB"))
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
 
 
 class App:
@@ -1530,10 +1835,29 @@ class App:
 
     SHAPE_PRESETS = {
         "bar": {"title_pos": "top-left", "current_pos": "top-right", "goal_pos": "top-right",
-                "percent_pos": "hidden"},
+                "percent_pos": "hidden", "next_pos": "bottom-left", "list_pos": "bottom-left"},
         "ring": {"title_pos": "top-center", "current_pos": "in-center", "goal_pos": "in-center",
-                 "percent_pos": "hidden"},
+                 "percent_pos": "hidden", "next_pos": "bottom-center", "list_pos": "bottom-center"},
     }
+
+    def apply_theme(self, index):
+        _name, colors, view_part = THEMES[index]
+        settings = self.store.data["settings"]
+        settings.update(colors)
+        view = settings["view"]
+        view.update(view_part)
+        view.update(self.SHAPE_PRESETS[view["shape"]])
+        self.store.save()
+        self.refresh_all()
+        self.root.after(0, self.rebuild_view)
+
+    def rebuild_view(self):
+        old = self.pages.get("view")
+        self.build_view()
+        if old is not None:
+            old.destroy()
+        self.show_page("view")
+        self.refresh_all()
 
     def vset(self, key, value):
         view = self.store.data["settings"]["view"]
@@ -1597,6 +1921,12 @@ class App:
             switch.select()
         switch.pack(anchor="w", padx=22, pady=6)
 
+    def v_text(self, parent, title, key):
+        row = self.v_row(parent, title)
+        field = self.entry(row, 220, value=self.store.data["settings"]["view"][key])
+        field.pack(side="left")
+        field.bind("<KeyRelease>", lambda event: self.vset(key, field.get()))
+
     def v_font(self, parent):
         import tkinter.font as tkfont
         row = self.v_row(parent, "Шрифт")
@@ -1620,6 +1950,8 @@ class App:
             return mix(settings["bar_color"], "#ffffff", 0.38)
         if key == "track_color":
             return mix(settings["bg_color"], settings["text_color"], 0.2)
+        if key == "stroke_color":
+            return mix(settings["bg_color"], settings["text_color"], 0.45)
         return settings["text_color"]
 
     def v_color(self, parent, title, key, scope="view"):
@@ -1699,49 +2031,71 @@ class App:
         scroll.grid_columnconfigure(0, weight=1, uniform="cols")
         scroll.grid_columnconfigure(1, weight=1, uniform="cols")
 
-        form = self.section(scroll, 0, 0, "Форма и стиль")
+        themes_card = self.section(scroll, 0, 0, "Готовые темы", "Один клик настраивает стиль и цвета. "
+                                   "Дальше всё можно поправить ниже.", span=2)
+        trow = ctk.CTkFrame(themes_card, fg_color="transparent")
+        trow.pack(fill="x", padx=22, pady=(0, 16))
+        for index, theme in enumerate(THEMES):
+            self.button(trow, theme[0], lambda i=index: self.apply_theme(i), "soft", 112).pack(side="left",
+                                                                                              padx=(0, 8))
+
+        form = self.section(scroll, 1, 0, "Форма и стиль")
         self.v_option(form, "Форма", "shape", SHAPES)
         self.v_option(form, "Стиль", "style", STYLES)
         self.v_slider(form, "Ширина, px", "width", 300, 1400)
         self.v_slider(form, "Толщина полосы", "bar_height", 8, 80)
         self.v_slider(form, "Размер круга", "ring_size", 120, 420)
         self.v_slider(form, "Толщина круга", "ring_thickness", 6, 90)
+        self.v_slider(form, "Обводка полосы", "bar_stroke", 0, 6)
         self.v_slider(form, "Скругление плашки", "box_radius", 0, 50)
         self.v_slider(form, "Отступ", "padding", 6, 50)
+        self.v_slider(form, "Прозрачность фона, %", "bg_alpha", 0, 100)
         self.v_switch(form, "Фон плашки (выключите, чтобы был прозрачный)", "bg_on")
+        self.v_switch(form, "Метки ступеней на полосе", "show_ticks")
         ctk.CTkFrame(form, fg_color="transparent", height=10).pack()
 
-        texts = self.section(scroll, 1, 0, "Шрифты и размеры")
+        texts = self.section(scroll, 2, 0, "Шрифты и размеры")
         self.v_font(texts)
+        self.v_option(texts, "Эффект текста", "text_fx", TEXT_FX)
         self.v_slider(texts, "Название", "title_size", 10, 90)
         self.v_slider(texts, "Суммы", "amount_size", 10, 90)
         self.v_slider(texts, "Процент", "percent_size", 10, 70)
-        self.v_slider(texts, "Следующая цель", "next_size", 10, 50)
-        self.v_slider(texts, "Список ступеней", "list_size", 10, 40)
+        self.v_slider(texts, "Следующая цель", "next_size", 10, 60)
+        self.v_slider(texts, "Список ступеней", "list_size", 10, 50)
+        self.v_slider(texts, "Межстрочный интервал", "line_gap_pct", 100, 220)
+        self.v_switch(texts, "Название жирным", "title_bold")
+        self.v_switch(texts, "Суммы и процент жирным", "amount_bold")
+        self.v_switch(texts, "«Следующая цель» жирным", "next_bold")
         ctk.CTkFrame(texts, fg_color="transparent", height=10).pack()
 
-        where = self.section(scroll, 0, 1, "Что и где показывать",
+        where = self.section(scroll, 1, 1, "Что и где показывать",
                              "Если два элемента стоят в одном месте, они пишутся рядом. "
-                             "Например, «Накоплено» и «Цель» вместе дают «1 200 / 5 000 ₽».")
+                             "Например, «Накоплено» и «Цель» вместе дают «1 200 / 5 000 ₽». "
+                             "В круге «Внутри» значит в центре кольца.")
         self.v_option(where, "Название", "title_pos", POSITIONS)
         self.v_option(where, "Накоплено", "current_pos", POSITIONS)
         self.v_option(where, "Цель (сумма)", "goal_pos", POSITIONS)
         self.v_option(where, "Процент", "percent_pos", POSITIONS)
-        self.v_switch(where, "Строка «Следующая цель»", "show_next")
-        self.v_switch(where, "Список ступеней", "show_list")
+        self.v_option(where, "Следующая цель", "next_pos", POSITIONS)
+        self.v_option(where, "Список ступеней", "list_pos", LIST_POSITIONS)
+        self.v_text(where, "Текст «Следующая цель»", "next_label")
+        self.v_text(where, "Когда все цели готовы", "done_text")
         ctk.CTkFrame(where, fg_color="transparent", height=10).pack()
 
-        colors = self.section(scroll, 1, 1, "Цвета", "«Авто» берёт цвет из основных: текст или подходящий оттенок.")
+        colors = self.section(scroll, 2, 1, "Цвета", "«Авто» берёт цвет из основных: текст или подходящий оттенок.")
         self.v_color(colors, "Полоса", "bar_color", "settings")
         self.v_color(colors, "Второй цвет градиента", "bar2_color")
         self.v_color(colors, "Подложка полосы", "track_color")
+        self.v_color(colors, "Цвет обводки", "stroke_color")
         self.v_color(colors, "Фон плашки", "bg_color", "settings")
         self.v_color(colors, "Текст", "text_color", "settings")
         self.v_color(colors, "Название", "title_color")
         self.v_color(colors, "Суммы и процент", "amount_color")
+        self.v_color(colors, "Следующая цель", "next_color")
+        self.v_color(colors, "Список ступеней", "list_color")
         ctk.CTkFrame(colors, fg_color="transparent", height=10).pack()
 
-        obs = self.section(scroll, 2, 0, "Подключение к OBS", span=2)
+        obs = self.section(scroll, 3, 0, "Подключение к OBS", span=2)
         self.label(obs, "Источники → «+» → Браузер → поставьте галочку «Локальный файл» и вставьте путь:",
                    12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
         path = os.path.join(OVERLAY_DIR, "goal.html")
