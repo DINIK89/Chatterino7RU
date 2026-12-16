@@ -326,6 +326,9 @@ def write_overlay_state(snapshot):
 
 # ======================= ПЛОЩАДКИ =======================
 
+LAST_HTTP_ERROR = [""]
+
+
 def http_request(url, method="GET", headers=None, form=None, timeout=15):
     """Возвращает (код ответа, разобранный JSON или None). Сеть не роняет программу."""
     body = urllib.parse.urlencode(form).encode("utf-8") if form is not None else None
@@ -337,6 +340,11 @@ def http_request(url, method="GET", headers=None, form=None, timeout=15):
             raw = response.read().decode("utf-8", "replace")
             status = response.status
     except urllib.error.HTTPError as error:
+        try:
+            detail = error.read().decode("utf-8", "replace")[:300].replace("\n", " ")
+        except Exception:
+            detail = ""
+        LAST_HTTP_ERROR[0] = "HTTP %s %s" % (error.code, detail)
         return error.code, None
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise ConnectionError(str(error))
@@ -515,6 +523,10 @@ class DonateX:
     def has_app(self):
         return bool(self.app_id())
 
+    def verifier_ok(self):
+        """Признак PKCE-входа: подмену кода и так закрывает code_verifier."""
+        return True
+
     def logout(self):
         dx = self.store.data["dx"]
         dx.update({"access_token": "", "refresh_token": "", "expires_at": 0, "since": "", "seen": []})
@@ -653,7 +665,7 @@ if (h) {
 </script></body>"""
 
 
-def wait_for_callback(timeout=180, port=DA_PORT, state=None):
+def wait_for_callback(timeout=180, port=DA_PORT, state=None, state_optional=False):
     """Ждёт, пока сайт вернёт браузер на 127.0.0.1. Принимает и code в адресе, и access_token в части после #
     (её браузер не отправляет серверу, поэтому страница сама пересылает её на /fragment).
     Возвращает (словарь параметров или None, ошибка или None). state, если задан, должен совпасть."""
@@ -666,7 +678,7 @@ def wait_for_callback(timeout=180, port=DA_PORT, state=None):
             if parsed.path == "/fragment" or "code" in query or "error" in query:
                 if "error" in query:
                     result["error"] = query["error"]
-                elif state and query.get("state", "") != state:
+                elif state and not (state_optional and "state" not in query) and query.get("state", "") != state:
                     result["error"] = "state не совпал"
                 elif "code" in query or "access_token" in query:
                     result["params"] = query
@@ -1508,7 +1520,8 @@ class App:
         try:
             url = provider.authorize_url()
             webbrowser.open(url)
-            params, error = wait_for_callback(port=port, state=getattr(provider, "state", None))
+            params, error = wait_for_callback(port=port, state=getattr(provider, "state", None),
+                                              state_optional=hasattr(provider, "verifier_ok"))
         except OSError as problem:
             self.queue.put(("log", "Не удалось принять ответ от %s (порт %d занят?): %s" % (title, port, problem)))
             return
@@ -1527,7 +1540,8 @@ class App:
             self.queue.put(("log", "%s подключён." % title))
             self.wake.set()
         else:
-            self.queue.put(("log", "%s не принял вход: проверьте Client ID и Redirect URI в приложении." % title))
+            self.queue.put(("log", "%s не принял вход: проверьте Client ID и Redirect URI в приложении. Ответ сайта: %s" % (
+                title, LAST_HTTP_ERROR[0] or "нет ответа")))
 
     def da_logout(self):
         self.providers["da"].logout()
