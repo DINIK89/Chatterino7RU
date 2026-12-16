@@ -621,7 +621,7 @@ function paintOf(it) {
 
 function drawItem(it, family) {
   ctx.save();
-  if (it.blur) { ctx.filter = "blur(" + (it.blur * S) + "px)"; }
+  if (it.blur) { ctx.filter = "blur(" + (it.blur * SC) + "px)"; }
   if (it.t === "rrect") {
     if (it.w > 0) {
       rr(it.x, it.y, it.w, it.h, it.r);
@@ -651,7 +651,7 @@ function drawItem(it, family) {
     if (it.fx === "shadow") {
       ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.fillText(it.s, it.x + 1.5, it.y + 2);
     } else if (it.fx === "glow") {
-      ctx.filter = "blur(" + (Math.max(3, it.size * 0.22) * S) + "px)";
+      ctx.filter = "blur(" + (Math.max(3, it.size * 0.22) * SC) + "px)";
       ctx.fillStyle = rgba(it.color, 0.9); ctx.fillText(it.s, it.x, it.y);
       ctx.filter = "none";
     }
@@ -660,15 +660,22 @@ function drawItem(it, family) {
   ctx.restore();
 }
 
+var SC = S;
+
 function draw(scene) {
-  var dpr = S;
-  if (cv.width !== Math.round(scene.w * dpr) || cv.height !== Math.round(scene.h * dpr)) {
-    cv.width = Math.round(scene.w * dpr);
-    cv.height = Math.round(scene.h * dpr);
-    cv.style.width = scene.w + "px";
-    cv.style.height = scene.h + "px";
+  // Содержимое подгоняется под размер источника в OBS: увеличили источник - картинка осталась чёткой.
+  var fit = Math.min(window.innerWidth / scene.w, window.innerHeight / scene.h);
+  if (!isFinite(fit) || fit <= 0) { fit = 1; }
+  SC = S * fit;
+  var pw = Math.round(scene.w * SC), ph = Math.round(scene.h * SC);
+  if (cv.width !== pw || cv.height !== ph) {
+    cv.width = pw;
+    cv.height = ph;
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cv.style.width = (scene.w * fit) + "px";
+  cv.style.height = (scene.h * fit) + "px";
+  document.getElementById("banner").style.fontSize = (20 * fit) + "px";
+  ctx.setTransform(SC, 0, 0, SC, 0, 0);
   ctx.clearRect(0, 0, scene.w, scene.h);
   var family = '"' + scene.font + '", "Segoe UI", Arial, sans-serif';
   scene.items.forEach(function (it) { drawItem(it, family); });
@@ -717,6 +724,7 @@ function load() {
   s.onerror = function () { s.remove(); };
   document.head.appendChild(s);
 }
+window.addEventListener("resize", function () { if (shown) { draw(shown); } });
 load();
 setInterval(load, 1500);
 </script>
@@ -1962,22 +1970,45 @@ class App:
         menu.pack(side="left")
         self.v_menus[key] = menu
 
-    def v_slider(self, parent, title, key, low, high):
+    def v_slider(self, parent, title, key, low, high, ext=None):
+        """Ползунок плюс поле для ввода числа. В поле можно вписать и больше, чем у ползунка (до ext)."""
+        top = ext if ext is not None else high * 4
         row = self.v_row(parent, title)
-        shown = self.label(row, str(self.store.data["settings"]["view"][key]), 13, True, width=40, anchor="e")
+        view = self.store.data["settings"]["view"]
+        box = tk.Entry(row, width=6, justify="center", bg=C["card2"], fg=C["text"], insertbackground=C["text"],
+                       relief="flat", highlightthickness=1, highlightbackground=C["line"],
+                       highlightcolor=C["accent2"], font=("Segoe UI", 11))
+        box.insert(0, str(view[key]))
+        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=190,
+                               progress_color=C["accent2"], button_color=C["accent"],
+                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"])
 
-        def changed(value):
+        def put(number):
+            box.delete(0, "end")
+            box.insert(0, str(number))
+
+        def from_slider(value):
             number = int(round(value))
-            shown.configure(text=str(number))
+            put(number)
             self.vset(key, number)
 
-        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=200,
-                               progress_color=C["accent2"], button_color=C["accent"],
-                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"],
-                               command=changed)
-        slider.set(self.store.data["settings"]["view"][key])
-        slider.pack(side="left", padx=(0, 8))
-        shown.pack(side="left")
+        def from_box(event=None):
+            try:
+                number = int(round(float(box.get().replace(",", ".").strip())))
+            except ValueError:
+                put(view[key])
+                return
+            number = max(low, min(top, number))
+            put(number)
+            slider.set(max(low, min(high, number)))
+            self.vset(key, number)
+
+        slider.configure(command=from_slider)
+        slider.set(max(low, min(high, view[key])))
+        slider.pack(side="left", padx=(0, 10))
+        box.pack(side="left", ipady=3)
+        box.bind("<Return>", from_box)
+        box.bind("<FocusOut>", from_box)
 
     def v_switch(self, parent, title, key):
         switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
@@ -2207,10 +2238,10 @@ class App:
         self.v_slider(form, "Толщина полосы", "bar_height", 8, 80)
         self.v_slider(form, "Размер круга", "ring_size", 120, 420)
         self.v_slider(form, "Толщина круга", "ring_thickness", 6, 90)
-        self.v_slider(form, "Обводка полосы", "bar_stroke", 0, 6)
-        self.v_slider(form, "Скругление плашки", "box_radius", 0, 50)
+        self.v_slider(form, "Обводка полосы", "bar_stroke", 0, 6, 20)
+        self.v_slider(form, "Скругление плашки", "box_radius", 0, 50, 200)
         self.v_slider(form, "Отступ", "padding", 6, 50)
-        self.v_slider(form, "Прозрачность фона, %", "bg_alpha", 0, 100)
+        self.v_slider(form, "Прозрачность фона, %", "bg_alpha", 0, 100, 100)
         self.v_switch(form, "Фон плашки (выключите, чтобы был прозрачный)", "bg_on")
         self.v_switch(form, "Метки ступеней на полосе", "show_ticks")
         ctk.CTkFrame(form, fg_color="transparent", height=10).pack()
@@ -2223,7 +2254,7 @@ class App:
         self.v_slider(texts, "Процент", "percent_size", 10, 70)
         self.v_slider(texts, "Следующая цель", "next_size", 10, 60)
         self.v_slider(texts, "Список ступеней", "list_size", 10, 50)
-        self.v_slider(texts, "Межстрочный интервал", "line_gap_pct", 100, 220)
+        self.v_slider(texts, "Межстрочный интервал, %", "line_gap_pct", 100, 220, 400)
         self.v_switch(texts, "Название жирным", "title_bold")
         self.v_switch(texts, "Суммы и процент жирным", "amount_bold")
         self.v_switch(texts, "«Следующая цель» жирным", "next_bold")
