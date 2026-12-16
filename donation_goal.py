@@ -298,7 +298,7 @@ def _arc(cx, cy, r, w, a0, a1, color, a=1.0, round_cap=False, blur=0):
 
 
 def _text(x, y, s, size, color, align="left", bold=True, fx="none"):
-    return {"t": "text", "x": _num(x), "y": _num(y), "s": s, "size": size, "color": color, "align": align,
+    return {"t": "text", "x": _num(x), "y": _num(y + size * 0.36), "s": s, "size": size, "color": color, "align": align,
             "bold": bold, "fx": fx}
 
 
@@ -324,7 +324,7 @@ def _bar_items(items, x, y, w, h, pct, style, c):
         for i in range(count):
             bx = x + i * (bw + gap)
             if i < filled:
-                items.append(_rrect(bx, y, bw, h, 4, g=_vgrad(light, bar), stroke=scol, sw=sw))
+                items.append(_rrect(bx, y, bw, h, 4, g=_vgrad(bar2, bar), stroke=scol, sw=sw))
             else:
                 items.append(_rrect(bx, y, bw, h, 4, track, a=0.9, stroke=scol, sw=sw))
         return
@@ -342,17 +342,17 @@ def _bar_items(items, x, y, w, h, pct, style, c):
         items.append(head)
     elif style == "glass":
         items.append(_rrect(x, y + 4, w, h, r, "#000000", 0.35, blur=7))
-        items.append(_rrect(x, y, w, h, r, g=_vgrad("#ffffff", "#ffffff", 0.20, 0.07), stroke="#ffffff", sa=0.32,
+        items.append(_rrect(x, y, w, h, r, g=_vgrad(track, track, 0.75, 0.40), stroke=scol, sa=0.7,
                             sw=1))
         items.append(_rrect(x + 1, y + 1, w - 2, h * 0.34, r, g=_vgrad("#000000", "#000000", 0.18, 0.0)))
-        items.append(_rrect(x, y, fw, h, r, g=_vgrad(light, bar, 0.96, 0.80), stroke="#ffffff", sa=0.55, sw=1))
+        items.append(_rrect(x, y, fw, h, r, g=_vgrad(bar2, bar, 0.96, 0.82), stroke="#ffffff", sa=0.55, sw=1))
         items.append(_rrect(x + 2.5, y + 2, fw - 5, h * 0.44, r * 0.8, g=_vgrad("#ffffff", "#ffffff", 0.62, 0.05)))
         items.append(_rrect(x + r * 0.6, y + h - 3, fw - r * 1.2, 1.5, 1, "#ffffff", 0.35))
     elif style == "neon":
-        items.append(_rrect(x, y, w, h, r, "#000000", 0.35, stroke=bar, sa=0.4, sw=1))
+        items.append(_rrect(x, y, w, h, r, track, 0.55, stroke=bar, sa=0.45, sw=1))
         items.append(_rrect(x, y, fw, h, r, bar, 0.8, blur=11))
         items.append(_rrect(x, y, fw, h, r, bar, 0.9, blur=4))
-        items.append(_rrect(x, y, fw, h, r, mix(bar, "#ffffff", 0.18)))
+        items.append(_rrect(x, y, fw, h, r, mix(bar, bar2, 0.5)))
         items.append(_rrect(x + r * 0.6, y + h * 0.24, fw - r * 1.2, max(1.5, h * 0.14), 3, "#ffffff", 0.6))
     elif style == "gradient":
         items.append(_rrect(x, y, w, h, r, track, stroke=scol, sw=sw))
@@ -390,17 +390,17 @@ def _ring_items(items, cx, cy, r_out, th, pct, style, c):
         return
     if style == "glass":
         items.append(_arc(cx, cy + 4, mid, th, 0, 360, "#000000", 0.30, False, blur=7))
-        items.append(_arc(cx, cy, mid, th, 0, 360, "#ffffff", 0.13))
-        items.append(_arc(cx, cy, r_out - 0.5, 1, 0, 360, "#ffffff", 0.30))
-        items.append(_arc(cx, cy, r_out - th + 0.5, 1, 0, 360, "#ffffff", 0.22))
-        items.append(_arc(cx, cy, mid, th, 0, end, mix(bar, "#ffffff", 0.12), 0.88, True))
+        items.append(_arc(cx, cy, mid, th, 0, 360, track, 0.6))
+        items.append(_arc(cx, cy, r_out - 0.5, 1, 0, 360, c["stroke_color"], 0.6))
+        items.append(_arc(cx, cy, r_out - th + 0.5, 1, 0, 360, c["stroke_color"], 0.45))
+        items.append(_arc(cx, cy, mid, th, 0, end, mix(bar, bar2, 0.4), 0.88, True))
         items.append(_arc(cx, cy, mid + th * 0.2, th * 0.3, 0, end, "#ffffff", 0.40, True))
         return
     if style == "neon":
-        items.append(_arc(cx, cy, mid, th * 0.55, 0, 360, "#000000", 0.4))
+        items.append(_arc(cx, cy, mid, th * 0.55, 0, 360, track, 0.6))
         items.append(_arc(cx, cy, mid, th * 1.5, 0, end, bar, 0.8, True, blur=11))
         items.append(_arc(cx, cy, mid, th * 1.1, 0, end, bar, 0.9, True, blur=4))
-        items.append(_arc(cx, cy, mid, th * 0.8, 0, end, mix(bar, "#ffffff", 0.2), 1.0, True))
+        items.append(_arc(cx, cy, mid, th * 0.8, 0, end, mix(bar, bar2, 0.5), 1.0, True))
         items.append(_arc(cx, cy, mid, max(1.5, th * 0.2), 0, end, "#ffffff", 0.6, True))
         return
     items.append(_arc(cx, cy, mid, th, 0, 360, track))
@@ -644,7 +644,7 @@ function drawItem(it, family) {
     }
   } else if (it.t === "text") {
     ctx.font = (it.bold ? "700 " : "400 ") + it.size + "px " + family;
-    ctx.textAlign = it.align; ctx.textBaseline = "middle";
+    ctx.textAlign = it.align; ctx.textBaseline = "alphabetic";
     if (it.fx === "shadow") {
       ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.fillText(it.s, it.x + 1.5, it.y + 2);
     } else if (it.fx === "glow") {
@@ -727,10 +727,18 @@ def ensure_overlay_html():
     write_atomic(os.path.join(OVERLAY_DIR, "goal.html"), OVERLAY_HTML)
 
 
+_LAST_STATE = [None]
+
+
 def write_overlay_state(snapshot):
-    os.makedirs(OVERLAY_DIR, exist_ok=True)
     text = "window.GOAL_STATE = " + json.dumps(snapshot, ensure_ascii=True) + ";\n"
-    return write_atomic(os.path.join(OVERLAY_DIR, "state.js"), text)
+    if _LAST_STATE[0] == text:
+        return True
+    os.makedirs(OVERLAY_DIR, exist_ok=True)
+    if write_atomic(os.path.join(OVERLAY_DIR, "state.js"), text):
+        _LAST_STATE[0] = text
+        return True
+    return False
 
 
 # ======================= ПЛОЩАДКИ =======================
@@ -1434,7 +1442,7 @@ def render_scene_image(scene, scale=1.0, supersample=2):
         elif kind == "text":
             pixels = max(6, int(round(it["size"] * k)))
             font = pil_font(scene["font"], it["bold"], pixels)
-            anchor = {"left": "lm", "center": "mm", "right": "rm"}[it["align"]]
+            anchor = {"left": "ls", "center": "ms", "right": "rs"}[it["align"]]
             tx, ty = it["x"] * k, it["y"] * k
             span = font.getlength(it["s"]) if hasattr(font, "getlength") else pixels * len(it["s"])
 
@@ -1458,20 +1466,24 @@ def render_scene_image(scene, scale=1.0, supersample=2):
 
 
 class ScenePreview(tk.Canvas):
-    """Предпросмотр шкалы: та же сцена, что в OBS, нарисованная со сглаживанием."""
+    """Предпросмотр шкалы: та же сцена, что в OBS. Рисуется в фоновом потоке, окно не подвисает."""
 
     def __init__(self, master, height=270):
         tk.Canvas.__init__(self, master, height=height, bg=C["card2"], highlightthickness=0, bd=0)
         self.scene = None
         self._photo = None
         self._job = None
-        self._checker = {}
+        self._checker = (None, None)
+        self._want = None
+        self._busy = False
+        self._result = None
+        self._shown_key = None
         self.bind("<Configure>", lambda event: self.schedule())
 
     def schedule(self):
         if self._job:
             self.after_cancel(self._job)
-        self._job = self.after(60, self.redraw)
+        self._job = self.after(40, self.redraw)
 
     def show(self, scene):
         self.scene = scene
@@ -1479,31 +1491,63 @@ class ScenePreview(tk.Canvas):
 
     def backdrop(self, cw, ch):
         from PIL import Image, ImageDraw
-        if (cw, ch) not in self._checker:
-            self._checker = {(cw, ch): None}
-            image = Image.new("RGBA", (cw, ch), (27, 25, 32, 255))
-            draw = ImageDraw.Draw(image)
-            for row in range(ch // 14 + 1):
-                for col in range(cw // 14 + 1):
-                    if (row + col) % 2:
-                        draw.rectangle([col * 14, row * 14, col * 14 + 13, row * 14 + 13], fill=(34, 31, 39, 255))
-            self._checker[(cw, ch)] = image
-        return self._checker[(cw, ch)]
+        if self._checker[0] != (cw, ch):
+            tile = Image.new("RGBA", (28, 28), (27, 25, 32, 255))
+            draw = ImageDraw.Draw(tile)
+            draw.rectangle([14, 0, 27, 13], fill=(34, 31, 39, 255))
+            draw.rectangle([0, 14, 13, 27], fill=(34, 31, 39, 255))
+            image = Image.new("RGBA", (cw, ch))
+            for top in range(0, ch, 28):
+                for left in range(0, cw, 28):
+                    image.paste(tile, (left, top))
+            self._checker = ((cw, ch), image)
+        return self._checker[1]
 
     def redraw(self):
         self._job = None
         cw, ch = self.winfo_width(), self.winfo_height()
         scene = self.scene
-        if cw < 40 or ch < 40 or not scene:
+        if cw < 40 or ch < 40 or not scene or not self.winfo_ismapped():
             return
-        from PIL import ImageTk
-        scale = min((cw - 24) / scene["w"], (ch - 24) / scene["h"], 1.5)
-        picture = render_scene_image(scene, scale, 2)
-        canvas = self.backdrop(cw, ch).copy()
-        canvas.alpha_composite(picture, ((cw - picture.width) // 2, (ch - picture.height) // 2))
-        self._photo = ImageTk.PhotoImage(canvas.convert("RGB"))
-        self.delete("all")
-        self.create_image(0, 0, anchor="nw", image=self._photo)
+        scale = min((cw - 24) / scene["w"], (ch - 24) / scene["h"], 1.25)
+        key = (json.dumps(scene, sort_keys=True), round(scale, 3), cw, ch)
+        if key == self._shown_key:
+            return
+        self._want = key + (scene, scale)
+        if not self._busy:
+            self._busy = True
+            threading.Thread(target=self._work, daemon=True).start()
+            self.after(20, self._collect)
+
+    def _work(self):
+        while True:
+            want, self._want = self._want, None
+            if want is None:
+                break
+            key, scene, scale = want[:4], want[4], want[5]
+            try:
+                picture = render_scene_image(scene, scale, 2)
+                self._result = (key, picture, want[2], want[3])
+            except Exception:
+                self._result = None
+        self._busy = False
+
+    def _collect(self):
+        result, self._result = self._result, None
+        if result is not None:
+            from PIL import ImageTk
+            key, picture, cw, ch = result
+            if (cw, ch) == (self.winfo_width(), self.winfo_height()):
+                canvas = self.backdrop(cw, ch).copy()
+                canvas.alpha_composite(picture, ((cw - picture.width) // 2, (ch - picture.height) // 2))
+                self._photo = ImageTk.PhotoImage(canvas.convert("RGB"))
+                self.delete("all")
+                self.create_image(0, 0, anchor="nw", image=self._photo)
+                self._shown_key = key
+        if self._busy or self._want is not None:
+            self.after(20, self._collect)
+        elif self._result is not None:
+            self.after(1, self._collect)
 
 
 class App:
@@ -1894,7 +1938,7 @@ class App:
     def _apply_view(self):
         self._view_job = None
         self.store.save()
-        self.refresh_all()
+        self.refresh_scene()
 
     def v_row(self, parent, title):
         row = ctk.CTkFrame(parent, fg_color="transparent")
@@ -2124,12 +2168,14 @@ class App:
         def sample(value):
             self.preview_pct = int(round(value))
             self.test_value.configure(text="%d%%" % self.preview_pct)
-            self.refresh_all()
+            if self._view_job:
+                self.root.after_cancel(self._view_job)
+            self._view_job = self.root.after(60, self._apply_view)
 
         def real():
             self.preview_pct = None
             self.test_value.configure(text="реальные данные")
-            self.refresh_all()
+            self.refresh_scene()
 
         slider = ctk.CTkSlider(test, from_=0, to=100, number_of_steps=100, width=300, progress_color=C["accent2"],
                                button_color=C["accent"], fg_color=C["line"], command=sample)
@@ -2269,6 +2315,16 @@ class App:
             if selectable:
                 for widget in (row, dot, amount, name, chip):
                     widget.bind("<Button-1>", lambda event, i=index: self.select_tier(i))
+
+    def refresh_scene(self):
+        """Лёгкое обновление: только сцена, файл для OBS и превью (для настроек вида)."""
+        snapshot = self.goal.snapshot()
+        snapshot["scene"] = build_scene(snapshot, self.store.data["settings"]["view"])
+        write_overlay_state(snapshot)
+        self.update_preview(snapshot)
+        for key, swatch in self.swatches.items():
+            color = self.store.data["settings"][key]
+            swatch.configure(fg_color=color, hover_color=color)
 
     def refresh_all(self):
         snapshot = self.goal.snapshot()
