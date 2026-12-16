@@ -590,8 +590,8 @@ var cv = document.getElementById("cv");
 var ctx = cv.getContext("2d");
 var shown = null, lastJson = "", raf = 0;
 var qs = parseFloat(new URLSearchParams(location.search).get("s"));
-// Рисуем в повышенном разрешении, чтобы картинка оставалась чёткой, даже если OBS растянет источник.
-var S = Math.max(isFinite(qs) && qs > 0 ? qs : 2, window.devicePixelRatio || 1);
+// По умолчанию рисуем 1 к 1 с пикселями источника: так края и текст самые чёткие.
+var S = Math.max(isFinite(qs) && qs > 0 ? qs : 1, window.devicePixelRatio || 1);
 
 function lerp(a, b, t) { return a + (b - a) * t; }
 
@@ -632,8 +632,20 @@ function paintOf(it) {
   return grad;
 }
 
+function px(v) { return Math.round(v * SC) / SC; }
+
 function drawItem(it, family) {
   ctx.save();
+  if (!it.blur) {
+    // координаты по целым пикселям: без размытых краёв
+    if (it.t === "rrect" || it.t === "rect") {
+      var x2 = px(it.x + it.w), y2 = px(it.y + it.h);
+      it = Object.assign({}, it, { x: px(it.x), y: px(it.y) });
+      it.w = x2 - it.x; it.h = y2 - it.y;
+    } else if (it.t === "text") {
+      it = Object.assign({}, it, { x: px(it.x), y: px(it.y) });
+    }
+  }
   if (it.blur) { ctx.filter = "blur(" + (it.blur * SC) + "px)"; }
   if (it.t === "rrect") {
     if (it.w > 0) {
@@ -1598,7 +1610,12 @@ class App:
         self.build_home()
         self.build_goals()
         self.build_connections()
-        self.build_view()
+        self.swatches = {}
+        self.view_swatches = {}
+        self.v_menus = {}
+        self._view_job = None
+        self.preview_pct = None
+        self.view_built = False
         self.show_page("home")
         self.refresh_all()
         for key in ("da", "dx"):
@@ -1712,6 +1729,10 @@ class App:
 
     def show_page(self, name):
         titles = {"home": "Главная", "goals": "Цели", "connections": "Подключения", "view": "Вид и OBS"}
+        if name == "view" and not self.view_built:
+            self.view_built = True
+            self.build_view()
+            self.refresh_scene()
         self.pages[name].tkraise()
         self.header.configure(text=titles[name])
         for key, button in self.nav.items():
@@ -1939,6 +1960,7 @@ class App:
 
     def rebuild_view(self):
         old = self.pages.get("view")
+        self.view_built = True
         self.build_view()
         if old is not None:
             old.destroy()
@@ -2314,6 +2336,8 @@ class App:
         self.obs_size.pack(anchor="w", padx=22, pady=(6, 18))
 
     def update_preview(self, snapshot):
+        if not self.view_built:
+            return
         view = self.store.data["settings"]["view"]
         real_scene = snapshot["scene"]
         zoom = real_scene.get("zoom", 1.0)

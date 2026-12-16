@@ -12,8 +12,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install customtkinter pillow pyinstaller
-      - run: pyinstaller --onefile --windowed --name DonationGoal --collect-all customtkinter donation_goal.py
+      - run: pyinstaller --onedir --windowed --name DonationGoal --collect-all customtkinter donation_goal.py
       - uses: actions/upload-artifact@v4
         with:
           name: DonationGoal-windows-x64
-          path: dist/DonationGoal.exe
+          path: dist/DonationGoal
