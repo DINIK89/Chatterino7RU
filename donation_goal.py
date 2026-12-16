@@ -297,6 +297,16 @@ def _arc(cx, cy, r, w, a0, a1, color, a=1.0, round_cap=False, blur=0):
             "color": color, "a": a, "round": round_cap, "blur": blur}
 
 
+def _clip(x, y, w, h, r):
+    """Всё, что нарисовано до _unclip, обрезается по скруглённой рамке (как overflow: hidden в CSS)."""
+    return {"t": "clip", "x": _num(x), "y": _num(y), "w": _num(max(0.0, w)), "h": _num(h),
+            "r": _num(max(0.0, min(r, w / 2, h / 2)))}
+
+
+def _unclip():
+    return {"t": "unclip"}
+
+
 def _text(x, y, s, size, color, align="left", bold=True, fx="none"):
     return {"t": "text", "x": _num(x), "y": _num(y + size * 0.36), "s": s, "size": size, "color": color, "align": align,
             "bold": bold, "fx": fx}
@@ -342,24 +352,35 @@ def _bar_items(items, x, y, w, h, pct, style, c):
         items.append(head)
     elif style == "glass":
         items.append(_rrect(x, y + 4, w, h, r, "#000000", 0.35, blur=7))
-        items.append(_rrect(x, y, w, h, r, g=_vgrad(track, track, 0.75, 0.40), stroke=scol, sa=0.7,
-                            sw=1))
+        items.append(_rrect(x, y, w, h, r, g=_vgrad(track, track, 0.75, 0.40)))
         items.append(_rrect(x + 1, y + 1, w - 2, h * 0.34, r, g=_vgrad("#000000", "#000000", 0.18, 0.0)))
-        items.append(_rrect(x, y, fw, h, r, g=_vgrad(bar2, bar, 0.96, 0.82), stroke="#ffffff", sa=0.55, sw=1))
-        items.append(_rrect(x + 2.5, y + 2, fw - 5, h * 0.44, r * 0.8, g=_vgrad("#ffffff", "#ffffff", 0.62, 0.05)))
-        items.append(_rrect(x + r * 0.6, y + h - 3, fw - r * 1.2, 1.5, 1, "#ffffff", 0.35))
+        items.append(_clip(x, y, w, h, r))
+        items.append(_rrect(x, y, fw, h, 0, g=_vgrad(bar2, bar, 0.96, 0.82)))
+        items.append(_rrect(x, y + 1, fw, h * 0.46, 0, g=_vgrad("#ffffff", "#ffffff", 0.55, 0.04)))
+        items.append(_rrect(x, y + h - 3, fw, 1.5, 0, "#ffffff", 0.30))
+        items.append(_rrect(x + fw - 1.5, y, 1.5, h, 0, "#ffffff", 0.45))
+        items.append(_unclip())
+        items.append(_rrect(x, y, w, h, r, stroke=scol, sa=0.7, sw=1))
     elif style == "neon":
         items.append(_rrect(x, y, w, h, r, track, 0.55, stroke=bar, sa=0.45, sw=1))
         items.append(_rrect(x, y, fw, h, r, bar, 0.8, blur=11))
         items.append(_rrect(x, y, fw, h, r, bar, 0.9, blur=4))
-        items.append(_rrect(x, y, fw, h, r, mix(bar, bar2, 0.5)))
-        items.append(_rrect(x + r * 0.6, y + h * 0.24, fw - r * 1.2, max(1.5, h * 0.14), 3, "#ffffff", 0.6))
+        items.append(_clip(x, y, w, h, r))
+        items.append(_rrect(x, y, fw, h, 0, mix(bar, bar2, 0.5)))
+        items.append(_rrect(x, y + h * 0.24, fw, max(1.5, h * 0.14), 0, "#ffffff", 0.6))
+        items.append(_unclip())
     elif style == "gradient":
-        items.append(_rrect(x, y, w, h, r, track, stroke=scol, sw=sw))
-        items.append(_rrect(x, y, fw, h, r, g=_hgrad(bar, bar2)))
+        items.append(_rrect(x, y, w, h, r, track))
+        items.append(_clip(x, y, w, h, r))
+        items.append(_rrect(x, y, fw, h, 0, g=_hgrad(bar, bar2)))
+        items.append(_unclip())
+        items.append(_rrect(x, y, w, h, r, stroke=scol, sw=sw))
     else:
-        items.append(_rrect(x, y, w, h, r, track, stroke=scol, sw=sw))
-        items.append(_rrect(x, y, fw, h, r, bar))
+        items.append(_rrect(x, y, w, h, r, track))
+        items.append(_clip(x, y, w, h, r))
+        items.append(_rrect(x, y, fw, h, 0, bar))
+        items.append(_unclip())
+        items.append(_rrect(x, y, w, h, r, stroke=scol, sw=sw))
     for amount in c["ticks"]:
         items.append(_rect(x + w * amount - 1.5, y, 3, h, "#000000", 0.5))
 
@@ -393,15 +414,15 @@ def _ring_items(items, cx, cy, r_out, th, pct, style, c):
         items.append(_arc(cx, cy, mid, th, 0, 360, track, 0.6))
         items.append(_arc(cx, cy, r_out - 0.5, 1, 0, 360, c["stroke_color"], 0.6))
         items.append(_arc(cx, cy, r_out - th + 0.5, 1, 0, 360, c["stroke_color"], 0.45))
-        items.append(_arc(cx, cy, mid, th, 0, end, mix(bar, bar2, 0.4), 0.88, True))
-        items.append(_arc(cx, cy, mid + th * 0.2, th * 0.3, 0, end, "#ffffff", 0.40, True))
+        items.append(_arc(cx, cy, mid, th, 0, end, mix(bar, bar2, 0.4), 0.88, False))
+        items.append(_arc(cx, cy, mid + th * 0.2, th * 0.3, 0, end, "#ffffff", 0.40, False))
         return
     if style == "neon":
         items.append(_arc(cx, cy, mid, th * 0.55, 0, 360, track, 0.6))
         items.append(_arc(cx, cy, mid, th * 1.5, 0, end, bar, 0.8, True, blur=11))
         items.append(_arc(cx, cy, mid, th * 1.1, 0, end, bar, 0.9, True, blur=4))
-        items.append(_arc(cx, cy, mid, th * 0.8, 0, end, mix(bar, bar2, 0.5), 1.0, True))
-        items.append(_arc(cx, cy, mid, max(1.5, th * 0.2), 0, end, "#ffffff", 0.6, True))
+        items.append(_arc(cx, cy, mid, th * 0.8, 0, end, mix(bar, bar2, 0.5), 1.0, False))
+        items.append(_arc(cx, cy, mid, max(1.5, th * 0.2), 0, end, "#ffffff", 0.6, False))
         return
     items.append(_arc(cx, cy, mid, th, 0, 360, track))
     if style == "gradient":
@@ -411,10 +432,9 @@ def _ring_items(items, cx, cy, r_out, th, pct, style, c):
                               mix(bar, bar2, i / (count - 1))))
         import math
         angle = math.radians(end - 90)
-        items.append(_oval(cx, cy - mid, th / 2.0 if pct > 0 else 0, bar))
-        items.append(_oval(cx + mid * math.cos(angle), cy + mid * math.sin(angle), th / 2.0 if pct > 0 else 0, bar2))
+        pass
     else:
-        items.append(_arc(cx, cy, mid, th, 0, end, bar, 1.0, True))
+        items.append(_arc(cx, cy, mid, th, 0, end, bar, 1.0, False))
 
 
 def build_scene(snap, view):
@@ -702,7 +722,14 @@ function draw(scene) {
   ctx.setTransform(SC, 0, 0, SC, 0, 0);
   ctx.clearRect(0, 0, scene.w, scene.h);
   var family = '"' + scene.font + '", "Segoe UI", Arial, sans-serif';
-  scene.items.forEach(function (it) { drawItem(it, family); });
+  scene.items.forEach(function (it) {
+    if (it.t === "clip") {
+      var cx1 = px(it.x), cy1 = px(it.y), cx2 = px(it.x + it.w), cy2 = px(it.y + it.h);
+      ctx.save(); rr(cx1, cy1, cx2 - cx1, cy2 - cy1, it.r); ctx.clip();
+    } else if (it.t === "unclip") {
+      ctx.restore();
+    } else { drawItem(it, family); }
+  });
 }
 
 function sameShape(a, b) {
@@ -1374,6 +1401,8 @@ def render_scene_image(scene, scale=1.0, supersample=2):
     k = scale * supersample
     width, height = max(1, int(round(scene["w"] * k))), max(1, int(round(scene["h"] * k)))
     base = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    stack = [base]
+    clips = []
 
     def rgb(color):
         number = int(color[1:], 16)
@@ -1393,7 +1422,7 @@ def render_scene_image(scene, scale=1.0, supersample=2):
         draw_fn(layer, ImageDraw.Draw(layer), -x0, -y0)
         if blur:
             layer = layer.filter(ImageFilter.GaussianBlur(blur * k))
-        base.alpha_composite(layer, (x0, y0))
+        stack[-1].alpha_composite(layer, (x0, y0))
 
     def gradient_image(size, spec):
         w, h = size
@@ -1413,7 +1442,20 @@ def render_scene_image(scene, scale=1.0, supersample=2):
     for it in scene["items"]:
         kind = it["t"]
         blur = it.get("blur", 0)
-        if kind == "rrect":
+        if kind == "clip":
+            stack.append(Image.new("RGBA", (width, height), (0, 0, 0, 0)))
+            clips.append(it)
+        elif kind == "unclip":
+            layer = stack.pop()
+            c = clips.pop()
+            mask = Image.new("L", (width, height), 0)
+            cw, ch = c["w"] * k, c["h"] * k
+            if cw >= 1:
+                ImageDraw.Draw(mask).rounded_rectangle(
+                    [c["x"] * k, c["y"] * k, c["x"] * k + cw - 1, c["y"] * k + ch - 1], c["r"] * k, fill=255)
+            layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
+            stack[-1].alpha_composite(layer)
+        elif kind == "rrect":
             x, y, w, h, r = (it[n] * k for n in ("x", "y", "w", "h", "r"))
             if w < 1:
                 continue
