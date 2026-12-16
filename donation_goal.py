@@ -576,6 +576,9 @@ OVERLAY_HTML = """<!DOCTYPE html>
 var cv = document.getElementById("cv");
 var ctx = cv.getContext("2d");
 var shown = null, lastJson = "", raf = 0;
+var qs = parseFloat(new URLSearchParams(location.search).get("s"));
+// Рисуем в повышенном разрешении, чтобы картинка оставалась чёткой, даже если OBS растянет источник.
+var S = Math.max(isFinite(qs) && qs > 0 ? qs : 2, window.devicePixelRatio || 1);
 
 function lerp(a, b, t) { return a + (b - a) * t; }
 
@@ -618,7 +621,7 @@ function paintOf(it) {
 
 function drawItem(it, family) {
   ctx.save();
-  if (it.blur) { ctx.filter = "blur(" + it.blur + "px)"; }
+  if (it.blur) { ctx.filter = "blur(" + (it.blur * S) + "px)"; }
   if (it.t === "rrect") {
     if (it.w > 0) {
       rr(it.x, it.y, it.w, it.h, it.r);
@@ -648,7 +651,7 @@ function drawItem(it, family) {
     if (it.fx === "shadow") {
       ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.fillText(it.s, it.x + 1.5, it.y + 2);
     } else if (it.fx === "glow") {
-      ctx.filter = "blur(" + Math.max(3, it.size * 0.22) + "px)";
+      ctx.filter = "blur(" + (Math.max(3, it.size * 0.22) * S) + "px)";
       ctx.fillStyle = rgba(it.color, 0.9); ctx.fillText(it.s, it.x, it.y);
       ctx.filter = "none";
     }
@@ -658,7 +661,7 @@ function drawItem(it, family) {
 }
 
 function draw(scene) {
-  var dpr = window.devicePixelRatio || 1;
+  var dpr = S;
   if (cv.width !== Math.round(scene.w * dpr) || cv.height !== Math.round(scene.h * dpr)) {
     cv.width = Math.round(scene.w * dpr);
     cv.height = Math.round(scene.h * dpr);
