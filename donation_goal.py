@@ -47,7 +47,7 @@ DA_SCOPE = "oauth-user-show oauth-donation-index"
 # Client ID приложений программы. Если вписать сюда один раз, вход везде будет одной кнопкой.
 # Client ID - публичное значение, его можно хранить в программе (секрет не нужен).
 DA_APP_ID = "24282"
-DX_APP_ID = "e5352a3c068e4525"
+DX_APP_ID = "42867642f16548ed"
 
 DX_PORT = 47832
 DX_REDIRECT = "http://127.0.0.1:%d/callback" % DX_PORT
