@@ -1238,17 +1238,33 @@ _FONT_FILES = []
 _FONT_CACHE = {}
 
 
+def parse_font_entry(name, value, fonts_dir):
+    """Запись реестра Windows («Arial Bold (TrueType)» -> файл) в список (имя, путь)."""
+    import re
+    clean = re.sub(r"\s*\((TrueType|OpenType)\)\s*$", "", name).strip().lower()
+    path = value if os.path.isabs(value) else os.path.join(fonts_dir, value)
+    return [(part.strip(), path) for part in clean.split(" & ") if part.strip()]
+
+
+def parse_font_entry(name, value, fonts_dir):
+    """Запись реестра Windows («Arial Bold (TrueType)» -> файл) в список (имя, путь)."""
+    import re
+    clean = re.sub(r"\s*\((TrueType|OpenType)\)\s*$", "", name).strip().lower()
+    path = value if os.path.isabs(value) else os.path.join(fonts_dir, value)
+    return [(part.strip(), path) for part in clean.split(" & ") if part.strip()]
+
+
 def _font_index():
-    """Имена шрифтов Windows -> файлы. На других системах просим fontconfig."""
+    """Имена шрифтов Windows -> файлы."""
     if _FONT_FILES:
         return _FONT_FILES[0]
     index = {}
+    fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
     try:
         import winreg
-        import re
         for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
             try:
-                key = winreg.OpenKey(root, r"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts")
+                key = winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
             except OSError:
                 continue
             position = 0
@@ -1258,13 +1274,16 @@ def _font_index():
                 except OSError:
                     break
                 position += 1
-                clean = re.sub(r"\\s*\\((TrueType|OpenType)\\)\\s*$", "", name).strip().lower()
-                path = value if os.path.isabs(value) else os.path.join(os.environ.get("WINDIR", "C:\\\\Windows"),
-                                                                       "Fonts", value)
-                for part in clean.split(" & "):
-                    index[part.strip()] = path
+                for part, path in parse_font_entry(name, str(value), fonts_dir):
+                    index[part] = path
     except ImportError:
         pass
+    # запасной вариант, если реестр не прочитался
+    for name, file in (("segoe ui", "segoeui.ttf"), ("segoe ui bold", "segoeuib.ttf"), ("arial", "arial.ttf"),
+                       ("arial bold", "arialbd.ttf"), ("tahoma", "tahoma.ttf"), ("verdana", "verdana.ttf")):
+        path = os.path.join(fonts_dir, file)
+        if name not in index and os.path.exists(path):
+            index[name] = path
     _FONT_FILES.append(index)
     return index
 
@@ -1930,16 +1949,109 @@ class App:
     def v_font(self, parent):
         import tkinter.font as tkfont
         row = self.v_row(parent, "Шрифт")
-        installed = sorted({name for name in tkfont.families(self.root) if not name.startswith("@")})
-        values = FONT_CHOICES + [name for name in installed if name not in FONT_CHOICES]
-        box = ctk.CTkComboBox(row, values=values, width=220, height=34, fg_color=C["card2"],
-                              border_color=C["line"], button_color=C["line"], button_hover_color=C["muted"],
-                              dropdown_fg_color=C["card"], dropdown_hover_color=C["line"], text_color=C["text"],
-                              font=font(13), dropdown_font=font(13),
-                              command=lambda name: self.vset("font", name))
-        box.set(self.store.data["settings"]["view"]["font"])
-        box.pack(side="left")
-        box.bind("<Return>", lambda event: self.vset("font", box.get().strip() or "Segoe UI"))
+        installed = sorted({name for name in tkfont.families(self.root) if not name.startswith("@")},
+                           key=str.lower)
+        self.font_names = installed
+        self.font_button = ctk.CTkButton(
+            row, text=self.store.data["settings"]["view"]["font"], width=220, height=34, anchor="w",
+            fg_color=C["card2"], hover_color=C["line"], text_color=C["text"], font=font(13), corner_radius=8,
+            command=self.open_font_picker)
+        self.font_button.pack(side="left")
+
+    def open_font_picker(self):
+        """Свой список шрифтов: поиск, прокрутка колесом мыши, тёмный стиль."""
+        if getattr(self, "font_popup", None) is not None:
+            try:
+                self.font_popup.destroy()
+            except tk.TclError:
+                pass
+        current = self.store.data["settings"]["view"]["font"]
+        popup = tk.Toplevel(self.root)
+        self.font_popup = popup
+        popup.overrideredirect(True)
+        popup.configure(bg=C["line"])
+        width, height = 300, 380
+        x = self.font_button.winfo_rootx()
+        y = self.font_button.winfo_rooty() + self.font_button.winfo_height() + 4
+        y = min(y, max(0, self.root.winfo_screenheight() - height - 50))
+        popup.geometry("%dx%d+%d+%d" % (width, height, x, y))
+        body = tk.Frame(popup, bg=C["card"])
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+        query = tk.StringVar()
+        search = tk.Entry(body, textvariable=query, bg=C["card2"], fg=C["text"], insertbackground=C["text"],
+                          relief="flat", highlightthickness=0, font=("Segoe UI", 11))
+        search.pack(fill="x", padx=10, pady=(10, 6), ipady=6)
+        frame = tk.Frame(body, bg=C["card"])
+        frame.pack(fill="both", expand=True, padx=(6, 2), pady=(0, 8))
+        bar = ctk.CTkScrollbar(frame, orientation="vertical", width=12, fg_color=C["card"],
+                               button_color=C["line"], button_hover_color=C["muted"])
+        listbox = tk.Listbox(frame, bg=C["card"], fg=C["text"], selectbackground=C["accent2"],
+                             selectforeground="#ffffff", activestyle="none", relief="flat", bd=0,
+                             highlightthickness=0, font=("Segoe UI", 11), exportselection=False,
+                             yscrollcommand=bar.set)
+        bar.configure(command=listbox.yview)
+        bar.pack(side="right", fill="y")
+        listbox.pack(side="left", fill="both", expand=True)
+        shown = []
+
+        def fill(*_):
+            text = query.get().strip().lower()
+            popular = [name for name in FONT_CHOICES if name in self.font_names and text in name.lower()]
+            rest = [name for name in self.font_names if name not in popular and text in name.lower()]
+            shown[:] = popular + rest
+            listbox.delete(0, "end")
+            for name in shown:
+                listbox.insert("end", name)
+            if current in shown:
+                index = shown.index(current)
+                listbox.selection_set(index)
+                listbox.see(index)
+
+        def close(*_):
+            try:
+                popup.destroy()
+            except tk.TclError:
+                pass
+            self.font_popup = None
+
+        def choose(*_):
+            selection = listbox.curselection()
+            if not selection:
+                return
+            name = shown[selection[0]]
+            self.font_button.configure(text=name)
+            close()
+            self.vset("font", name)
+
+        def wheel(event):
+            step = -1 if (getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4) else 1
+            listbox.yview_scroll(step * 3, "units")
+            return "break"
+
+        for widget in (listbox, search, body, frame):
+            widget.bind("<MouseWheel>", wheel)
+            widget.bind("<Button-4>", wheel)
+            widget.bind("<Button-5>", wheel)
+        listbox.bind("<ButtonRelease-1>", choose)
+        listbox.bind("<Return>", choose)
+        search.bind("<Return>", lambda event: (listbox.selection_set(0) if not listbox.curselection() else None,
+                                               choose()))
+        search.bind("<Down>", lambda event: (listbox.focus_set(), listbox.selection_set(0)))
+        popup.bind("<Escape>", close)
+        query.trace_add("write", fill)
+        fill()
+        popup.update_idletasks()
+        search.focus_force()
+
+        def outside(event):
+            if self.font_popup is None:
+                return
+            inside = str(event.widget).startswith(str(popup)) or event.widget is self.font_button
+            if not inside:
+                close()
+                self.root.unbind("<Button-1>", self._font_outside_id)
+
+        self._font_outside_id = self.root.bind("<Button-1>", outside, add="+")
 
     def effective_color(self, key):
         settings = self.store.data["settings"]
