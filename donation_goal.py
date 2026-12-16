@@ -70,6 +70,7 @@ DEFAULT_DATA = {
         # Курсы к рублю для DonationAlerts (DonateX присылает сумму в рублях сам).
         # Пример: "USD": 90. Валюта без курса не засчитывается, а попадает в журнал.
         "rates": {"RUB": 1},
+        "view": {},
     },
     "tiers": [
         {"amount": 2000, "name": "Продление стрима на 1 час"},
@@ -118,6 +119,7 @@ class Store:
         except (OSError, ValueError):
             self.data = {}
         merge_defaults(self.data, DEFAULT_DATA)
+        merge_defaults(self.data["settings"]["view"], VIEW_DEFAULTS)
 
     def save(self):
         with self.lock:
@@ -201,6 +203,270 @@ class Goal:
         }
 
 
+# ======================= ВИД ШКАЛЫ (ОБЩИЙ ДЛЯ ПРЕВЬЮ И OBS) =======================
+# Программа сама считает «сцену»: список простых фигур и надписей. Окно предпросмотра и страница для OBS
+# рисуют одну и ту же сцену, поэтому на экране стрима всё выглядит так же, как в окне программы.
+
+SHAPES = [("bar", "Полоса"), ("ring", "Круг")]
+STYLES = [("flat", "Плоская"), ("gradient", "Градиент"), ("glass", "Стекло"), ("neon", "Неон"),
+          ("blocks", "Блоки"), ("thin", "Тонкая линия")]
+POSITIONS = [
+    ("top-left", "Сверху слева"), ("top-center", "Сверху по центру"), ("top-right", "Сверху справа"),
+    ("in-left", "Внутри слева"), ("in-center", "Внутри по центру"), ("in-right", "Внутри справа"),
+    ("bottom-left", "Снизу слева"), ("bottom-center", "Снизу по центру"), ("bottom-right", "Снизу справа"),
+    ("hidden", "Не показывать"),
+]
+FONT_CHOICES = ["Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calibri", "Cambria", "Georgia",
+                "Times New Roman", "Consolas", "Courier New", "Impact", "Comic Sans MS", "Arial Black"]
+
+VIEW_DEFAULTS = {
+    "shape": "bar", "style": "flat", "font": "Segoe UI",
+    "width": 700, "padding": 18, "box_radius": 14, "bg_on": True,
+    "bar_height": 26, "ring_size": 200, "ring_thickness": 24,
+    "title_size": 26, "amount_size": 22, "percent_size": 18, "next_size": 18, "list_size": 16,
+    "title_pos": "top-left", "current_pos": "top-right", "goal_pos": "top-right", "percent_pos": "hidden",
+    "show_next": True, "show_list": True,
+    "bar2_color": "", "track_color": "", "title_color": "", "amount_color": "",
+}
+
+
+def _rrect(x, y, w, h, r, fill, stroke=None, sw=0):
+    w = max(0.0, w)
+    return {"t": "rrect", "x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2),
+            "r": round(max(0.0, min(r, w / 2, h / 2)), 2), "fill": fill, "stroke": stroke or "", "sw": sw}
+
+
+def _rect(x, y, w, h, fill):
+    return {"t": "rect", "x": round(x, 2), "y": round(y, 2), "w": round(max(0.0, w), 2), "h": round(h, 2),
+            "fill": fill}
+
+
+def _oval(cx, cy, r, fill):
+    return {"t": "oval", "x": round(cx, 2), "y": round(cy, 2), "r": round(max(0.0, r), 2), "fill": fill}
+
+
+def _sector(cx, cy, r_out, r_in, a0, a1, fill):
+    """Кусок кольца между углами a0 и a1 (градусы, 0 = вверх, по часовой стрелке)."""
+    import math
+    steps = max(1, int(abs(a1 - a0) / 6) + 1)
+    outer, inner = [], []
+    for i in range(steps + 1):
+        a = math.radians(a0 + (a1 - a0) * i / steps - 90)
+        outer += [cx + r_out * math.cos(a), cy + r_out * math.sin(a)]
+        inner = [cx + r_in * math.cos(a), cy + r_in * math.sin(a)] + inner
+    return {"t": "poly", "p": [round(n, 2) for n in outer + inner], "fill": fill}
+
+
+def _text(x, y, s, size, color, align="left", bold=True):
+    return {"t": "text", "x": round(x, 2), "y": round(y, 2), "s": s, "size": size, "color": color,
+            "align": align, "bold": bold}
+
+
+def _bar_items(items, x, y, w, h, pct, style, c):
+    """Полоса: подложка, заполнение и риски ступеней. Число фигур не зависит от процента (нужно для анимации)."""
+    r = h / 2.0
+    fw = w * pct
+    bar, bar2, track, bg = c["bar"], c["bar2"], c["track"], c["bg"]
+    if style == "neon":
+        for grow, level in ((6, 0.12), (4, 0.22), (2, 0.38)):
+            items.append(_rrect(x - grow, y - grow, (fw + 2 * grow) if fw > 0 else 0, h + 2 * grow, r + grow,
+                                mix(bg, bar, level)))
+    if style == "blocks":
+        count, gap = 20, 4
+        bw = (w - gap * (count - 1)) / count
+        filled = int(round(pct * count))
+        for i in range(count):
+            items.append(_rrect(x + i * (bw + gap), y, bw, h, 4, bar if i < filled else track))
+        return
+    if style == "glass":
+        items.append(_rrect(x, y, w, h, r, track, mix(track, "#ffffff", 0.25), 1))
+    else:
+        items.append(_rrect(x, y, w, h, r, track))
+    if style == "gradient":
+        # скруглённые края рисуем целиком, а переход цвета идёт по прямой части между ними
+        count = 40
+        items.append(_rrect(x, y, fw, h, r, bar))
+        cap = min(r, fw / 2.0)
+        items.append(_oval(x + fw - cap, y + h / 2.0, cap if fw > 0 else 0, mix(bar, bar2, 1.0)))
+        span = max(0.0, fw - 2 * r)
+        for i in range(count):
+            items.append(_rect(x + r + span * i / count, y, span / count + 0.8 if span > 0 else 0, h,
+                               mix(bar, bar2, (r + span * (i + 0.5) / count) / fw if fw > 0 else 0)))
+    else:
+        items.append(_rrect(x, y, fw, h, r, bar))
+    if style == "glass":
+        items.append(_rrect(x + 3, y + 3, fw - 6, h * 0.34, r, mix(bar, "#ffffff", 0.45)))
+    for amount in c["ticks"]:
+        items.append(_rect(x + w * amount - 1.5, y, 3, h, mix(bg, "#000000", 0.6)))
+
+
+def math_sqrt(value):
+    return value ** 0.5
+
+
+def _ring_items(items, cx, cy, r_out, th, pct, style, c):
+    bar, bar2, track, bg = c["bar"], c["bar2"], c["track"], c["bg"]
+    r_in = r_out - th
+    mid = r_out - th / 2.0
+    seg = 72
+    span = 360.0 * pct
+    if style == "blocks":
+        count, gap = 24, 3.0
+        filled = int(round(pct * count))
+        each = 360.0 / count
+        for i in range(count):
+            items.append(_sector(cx, cy, r_out, r_in, i * each + gap / 2, (i + 1) * each - gap / 2,
+                                 bar if i < filled else track))
+        return
+    if style == "neon":
+        for grow, level in ((6, 0.12), (4, 0.22), (2, 0.38)):
+            for i in range(seg):
+                items.append(_sector(cx, cy, r_out + grow, r_in - grow, span * i / seg, span * (i + 1) / seg + 0.6,
+                                     mix(bg, bar, level)))
+    for i in range(seg):
+        items.append(_sector(cx, cy, r_out, r_in, 360.0 * i / seg, 360.0 * (i + 1) / seg + 0.6, track))
+    for i in range(seg):
+        color = mix(bar, bar2, i / (seg - 1)) if style == "gradient" else bar
+        items.append(_sector(cx, cy, r_out, r_in, span * i / seg, span * (i + 1) / seg + 0.6, color))
+    if style == "glass":
+        for i in range(seg):
+            items.append(_sector(cx, cy, r_out - 2, r_out - th * 0.38, span * i / seg, span * (i + 1) / seg + 0.6,
+                                 mix(bar, "#ffffff", 0.42)))
+    import math
+    end = math.radians(span - 90)
+    items.append(_oval(cx, cy - mid, th / 2.0 if pct > 0 else 0, bar))
+    items.append(_oval(cx + mid * math.cos(end), cy + mid * math.sin(end), th / 2.0 if pct > 0 else 0,
+                       bar2 if style == "gradient" else bar))
+
+
+def build_scene(snap, view):
+    v = view
+    width = int(v["width"])
+    pad = int(v["padding"])
+    colors = snap["colors"]
+    bar, bg, fg = colors["bar"], colors["bg"], colors["text"]
+    symbol = snap["symbol"]
+    total, goal = snap["total"], snap["max"]
+    pct = max(0.0, min(1.0, total / goal)) if goal > 0 else 0.0
+    style = v["style"]
+    ring = v["shape"] == "ring"
+    paint = {
+        "bar": bar, "bg": bg,
+        "bar2": v["bar2_color"] or mix(bar, "#ffffff", 0.38),
+        "track": v["track_color"] or mix(bg, fg, 0.2),
+        "ticks": [t["amount"] / goal for t in snap["tiers"] if goal > 0 and t["amount"] < goal] if not ring else [],
+    }
+    texts = {
+        "title": (snap["title"], v["title_size"], v["title_color"] or fg),
+        "current": ("%s %s" % (fmt(total), symbol), v["amount_size"], v["amount_color"] or fg),
+        "goal": (("%s %s" % (fmt(goal), symbol)) if goal > 0 else "", v["amount_size"], v["amount_color"] or fg),
+        "percent": ("%d%%" % round(pct * 100), v["percent_size"], v["amount_color"] or fg),
+    }
+    place = {}
+    for key in ("title", "current", "goal", "percent"):
+        pos = v[key + "_pos"]
+        if pos != "hidden" and texts[key][0].strip():
+            place.setdefault(pos, []).append(key)
+
+    def slot(pos):
+        keys = place.get(pos)
+        if not keys:
+            return None
+        parts, size, color, i = [], 0, None, 0
+        while i < len(keys):
+            key = keys[i]
+            if key == "current" and i + 1 < len(keys) and keys[i + 1] == "goal":
+                parts.append("%s / %s %s" % (fmt(total), fmt(goal), symbol))
+                i += 2
+            else:
+                parts.append(texts[key][0])
+                i += 1
+            size = max(size, texts[key][1])
+            color = color or texts[key][2]
+        return {"s": "   ".join(parts), "size": size, "color": color}
+
+    def zone_height(zone):
+        sizes = [slot("%s-%s" % (zone, side))["size"] for side in ("left", "center", "right")
+                 if slot("%s-%s" % (zone, side))]
+        return max(sizes) * 1.35 if sizes else 0
+
+    def emit_zone(items, zone, cy, left, right):
+        for side, x, align in (("left", left, "left"), ("center", (left + right) / 2.0, "center"),
+                               ("right", right, "right")):
+            info = slot("%s-%s" % (zone, side))
+            if info:
+                items.append(_text(x, cy, info["s"], info["size"], info["color"], align))
+
+    items = []
+    y = pad
+    top_h = zone_height("top")
+    bottom_h = zone_height("bottom")
+    in_h = zone_height("in")
+    gap = 8
+    if top_h:
+        emit_zone(items, "top", y + top_h / 2.0, pad, width - pad)
+        y += top_h + gap
+    if not ring:
+        bar_h = 6 if style == "thin" else int(v["bar_height"])
+        region = max(bar_h, in_h + 8 if in_h else 0)
+        _bar_items(items, pad, y + (region - bar_h) / 2.0, width - 2 * pad, bar_h, pct, style, paint)
+        if in_h:
+            emit_zone(items, "in", y + region / 2.0, pad + 12, width - pad - 12)
+        y += region
+    else:
+        diameter = int(v["ring_size"])
+        thickness = 6 if style == "thin" else int(v["ring_thickness"])
+        cx, cy = width / 2.0, y + diameter / 2.0
+        _ring_items(items, cx, cy, diameter / 2.0, thickness, pct, style, paint)
+        lines = []
+        for side in ("left", "center", "right"):
+            keys = place.get("in-" + side, [])
+            i = 0
+            while i < len(keys):
+                key = keys[i]
+                if key == "current" and i + 1 < len(keys) and keys[i + 1] == "goal":
+                    lines.append({"s": texts["current"][0], "size": texts["current"][1], "color": texts["current"][2]})
+                    lines.append({"s": "из " + texts["goal"][0], "size": max(10, int(texts["goal"][1] * 0.7)),
+                                  "color": texts["goal"][2]})
+                    i += 2
+                else:
+                    lines.append({"s": texts[key][0], "size": texts[key][1], "color": texts[key][2]})
+                    i += 1
+        stack = sum(line["size"] * 1.35 for line in lines)
+        top = cy - stack / 2.0
+        for line in lines:
+            items.append(_text(cx, top + line["size"] * 0.675, line["s"], line["size"], line["color"], "center"))
+            top += line["size"] * 1.35
+        y += diameter
+    if bottom_h:
+        y += gap
+        emit_zone(items, "bottom", y + bottom_h / 2.0, pad, width - pad)
+        y += bottom_h
+    align, ax = ("center", width / 2.0) if ring else ("left", pad)
+    tiers = snap["tiers"]
+    if v["show_next"] and tiers:
+        upcoming = [t for t in tiers if not t["done"]]
+        if upcoming:
+            line = "Следующая цель: %s (%s %s)" % (upcoming[0]["name"], fmt(upcoming[0]["amount"]), symbol)
+        else:
+            line = "Все цели достигнуты!"
+        y += 12 + v["next_size"] * 0.7
+        items.append(_text(ax, y, line, v["next_size"], fg, align, False))
+        y += v["next_size"] * 0.7
+    if v["show_list"] and tiers:
+        y += 6
+        for tier in tiers:
+            y += v["list_size"] * 0.75
+            mark = "✔ " if tier["done"] else "○ "
+            items.append(_text(ax, y, "%s%s %s — %s" % (mark, fmt(tier["amount"]), symbol, tier["name"]),
+                               v["list_size"], bar if tier["done"] else mix(bg, fg, 0.75), align, tier["done"]))
+            y += v["list_size"] * 0.75
+    height = int(round(y + pad))
+    if v["bg_on"]:
+        items.insert(0, _rrect(0, 0, width, height, int(v["box_radius"]), bg))
+    return {"w": width, "h": height, "font": v["font"], "items": items}
+
+
 # ======================= ОВЕРЛЕЙ ДЛЯ OBS =======================
 
 OVERLAY_HTML = """<!DOCTYPE html>
@@ -209,89 +475,111 @@ OVERLAY_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>Цель донатов</title>
 <style>
-  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
-               font-family: "Segoe UI", Arial, sans-serif; }
-  #box { margin: 8px; padding: 14px 18px; border-radius: 14px; box-sizing: border-box; }
-  #head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  #title { font-size: 26px; font-weight: 700; }
-  #sum { font-size: 22px; font-weight: 700; white-space: nowrap; }
-  #track { position: relative; height: 26px; border-radius: 13px; margin: 12px 0 8px;
-           background: rgba(255,255,255,.18); overflow: hidden; }
-  #fill { height: 100%; width: 0; border-radius: 13px; transition: width .8s ease; }
-  .tick { position: absolute; top: 0; bottom: 0; width: 3px; background: rgba(0,0,0,.45);
-          transform: translateX(-50%); }
-  #next { font-size: 18px; margin-bottom: 6px; }
-  .row { font-size: 16px; margin: 2px 0; opacity: .75; }
-  .row.done { opacity: 1; font-weight: 600; }
-  #banner { display: none; margin-top: 10px; padding: 10px 14px; border-radius: 10px;
-            font-size: 20px; font-weight: 700; text-align: center; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  #wrap { position: relative; display: inline-block; }
+  canvas { display: block; }
+  #banner { display: none; position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+            padding: 10px 18px; border-radius: 10px; font: 700 20px "Segoe UI", Arial, sans-serif;
+            color: #fff; white-space: nowrap; }
 </style>
 </head>
 <body>
-<div id="box">
-  <div id="head"><div id="title"></div><div id="sum"></div></div>
-  <div id="track"><div id="fill"></div></div>
-  <div id="next"></div>
-  <div id="list"></div>
-  <div id="banner"></div>
-</div>
+<div id="wrap"><canvas id="cv"></canvas><div id="banner"></div></div>
 <script>
-function fmt(n) {
-  n = Number(n) || 0;
-  var r = Math.round(n);
-  var s = (Math.abs(n - r) < 0.005) ? String(r) : n.toFixed(2);
-  return s.replace(/\\B(?=(\\d{3})+(?!\\d))/g, " ");
+var cv = document.getElementById("cv");
+var ctx = cv.getContext("2d");
+var shown = null, lastJson = "", raf = 0;
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function mixItem(a, b, t) {
+  if (!a || a.t !== b.t) { return b; }
+  var o = {};
+  for (var k in b) {
+    var x = a[k], y = b[k];
+    if (typeof y === "number" && typeof x === "number") { o[k] = lerp(x, y, t); }
+    else if (Array.isArray(y) && Array.isArray(x) && x.length === y.length) {
+      o[k] = y.map(function (v, i) { return typeof v === "number" ? lerp(x[i], v, t) : v; });
+    } else { o[k] = y; }
+  }
+  return o;
 }
-function el(id) { return document.getElementById(id); }
 
-function render(g) {
-  if (!g) { return; }
-  var sym = g.symbol || "";
-  var box = el("box");
-  box.style.background = g.colors.bg;
-  box.style.color = g.colors.text;
-  el("fill").style.background = g.colors.bar;
-  el("title").textContent = g.title;
-  el("sum").textContent = g.max > 0 ? fmt(g.total) + " / " + fmt(g.max) + " " + sym : fmt(g.total) + " " + sym;
+function rr(x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
 
-  var pct = g.max > 0 ? Math.min(100, g.total / g.max * 100) : 0;
-  el("fill").style.width = pct + "%";
-
-  var track = el("track");
-  Array.prototype.slice.call(track.querySelectorAll(".tick")).forEach(function (t) { t.remove(); });
-  g.tiers.forEach(function (t) {
-    if (g.max > 0 && t.amount < g.max) {
-      var tick = document.createElement("div");
-      tick.className = "tick";
-      tick.style.left = (t.amount / g.max * 100) + "%";
-      track.appendChild(tick);
+function draw(scene) {
+  var dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(scene.w * dpr) || cv.height !== Math.round(scene.h * dpr)) {
+    cv.width = Math.round(scene.w * dpr);
+    cv.height = Math.round(scene.h * dpr);
+    cv.style.width = scene.w + "px";
+    cv.style.height = scene.h + "px";
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, scene.w, scene.h);
+  var family = '"' + scene.font + '", "Segoe UI", Arial, sans-serif';
+  scene.items.forEach(function (it) {
+    if (it.t === "rrect") {
+      rr(it.x, it.y, it.w, it.h, it.r);
+      ctx.fillStyle = it.fill; ctx.fill();
+      if (it.stroke && it.sw) { ctx.strokeStyle = it.stroke; ctx.lineWidth = it.sw; ctx.stroke(); }
+    } else if (it.t === "rect") {
+      ctx.fillStyle = it.fill; ctx.fillRect(it.x, it.y, it.w, it.h);
+    } else if (it.t === "oval") {
+      if (it.r > 0) { ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, 6.2832); ctx.fillStyle = it.fill; ctx.fill(); }
+    } else if (it.t === "poly") {
+      ctx.beginPath();
+      for (var i = 0; i < it.p.length; i += 2) {
+        if (i === 0) { ctx.moveTo(it.p[i], it.p[i + 1]); } else { ctx.lineTo(it.p[i], it.p[i + 1]); }
+      }
+      ctx.closePath(); ctx.fillStyle = it.fill; ctx.fill();
+    } else if (it.t === "text") {
+      ctx.font = (it.bold ? "700 " : "400 ") + it.size + "px " + family;
+      ctx.textAlign = it.align; ctx.textBaseline = "middle"; ctx.fillStyle = it.color;
+      ctx.fillText(it.s, it.x, it.y);
     }
   });
+}
 
-  var next = null;
-  g.tiers.forEach(function (t) { if (!t.done && next === null) { next = t; } });
-  if (next) {
-    el("next").textContent = "Следующая цель: " + next.name + " (" + fmt(next.amount) + " " + sym + ")";
-  } else {
-    el("next").textContent = g.tiers.length ? "Все цели достигнуты!" : "";
+function sameShape(a, b) {
+  if (!a || a.w !== b.w || a.h !== b.h || a.items.length !== b.items.length) { return false; }
+  for (var i = 0; i < a.items.length; i++) { if (a.items[i].t !== b.items[i].t) { return false; } }
+  return true;
+}
+
+function show(scene) {
+  cancelAnimationFrame(raf);
+  if (!shown || !sameShape(shown, scene)) { shown = scene; draw(scene); return; }
+  var from = shown, start = performance.now(), len = 700;
+  function step(now) {
+    var t = Math.min(1, (now - start) / len);
+    t = t * (2 - t);
+    var frame = { w: scene.w, h: scene.h, font: scene.font,
+                  items: scene.items.map(function (it, i) { return mixItem(from.items[i], it, t); }) };
+    draw(frame);
+    if (t < 1) { raf = requestAnimationFrame(step); } else { shown = scene; }
   }
+  raf = requestAnimationFrame(step);
+}
 
-  var list = el("list");
-  list.innerHTML = "";
-  g.tiers.forEach(function (t) {
-    var row = document.createElement("div");
-    row.className = "row" + (t.done ? " done" : "");
-    row.textContent = (t.done ? "\\u2714 " : "\\u25CB ") + fmt(t.amount) + " " + sym + " \\u2014 " + t.name;
-    if (t.done) { row.style.color = g.colors.bar; }
-    list.appendChild(row);
-  });
-
-  var banner = el("banner");
+function render(g) {
+  if (!g || !g.scene) { return; }
+  var json = JSON.stringify(g.scene);
+  if (json !== lastJson) { lastJson = json; show(g.scene); }
+  var banner = document.getElementById("banner");
   var c = g.celebrate;
   if (c && (Date.now() / 1000 - c.at) < 10) {
     banner.style.display = "block";
     banner.style.background = g.colors.bar;
-    banner.style.color = "#ffffff";
     banner.textContent = "Цель достигнута: " + c.name + "!";
   } else {
     banner.style.display = "none";
@@ -306,7 +594,7 @@ function load() {
   document.head.appendChild(s);
 }
 load();
-setInterval(load, 2000);
+setInterval(load, 1500);
 </script>
 </body>
 </html>
@@ -823,6 +1111,77 @@ class Bar(tk.Canvas):
                              fill=color, anchor=anchor, font=("Segoe UI", 10, "bold"))
 
 
+class ScenePreview(tk.Canvas):
+    """Предпросмотр шкалы: рисует ту же сцену, что и страница для OBS."""
+
+    def __init__(self, master, height=270):
+        tk.Canvas.__init__(self, master, height=height, bg=C["card2"], highlightthickness=0, bd=0)
+        self.scene = None
+        self.bind("<Configure>", lambda event: self.redraw())
+
+    def show(self, scene):
+        self.scene = scene
+        self.redraw()
+
+    @staticmethod
+    def _round_points(x, y, w, h, r):
+        import math
+        r = max(0.0, min(r, w / 2.0, h / 2.0))
+        points = []
+        for cx, cy, start in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0),
+                              (x + r, y + h - r, 90), (x + r, y + r, 180)):
+            for k in range(7):
+                a = math.radians(start + k * 15)
+                points += [cx + r * math.cos(a), cy + r * math.sin(a)]
+        return points
+
+    def redraw(self):
+        self.delete("all")
+        cw, ch = self.winfo_width(), self.winfo_height()
+        if cw < 40 or ch < 40:
+            return
+        square = 14
+        for row in range(ch // square + 1):
+            for col in range(cw // square + 1):
+                shade = "#1b1920" if (row + col) % 2 else "#211f27"
+                self.create_rectangle(col * square, row * square, (col + 1) * square, (row + 1) * square,
+                                      fill=shade, outline="")
+        scene = self.scene
+        if not scene:
+            return
+        scale = min((cw - 24) / scene["w"], (ch - 24) / scene["h"], 1.6)
+        ox = (cw - scene["w"] * scale) / 2.0
+        oy = (ch - scene["h"] * scale) / 2.0
+        for it in scene["items"]:
+            kind = it["t"]
+            if kind == "rrect":
+                if it["w"] * scale < 0.5:
+                    continue
+                points = self._round_points(ox + it["x"] * scale, oy + it["y"] * scale, it["w"] * scale,
+                                            it["h"] * scale, it["r"] * scale)
+                self.create_polygon(points, fill=it["fill"], outline=it["stroke"] or "", width=it["sw"] or 0)
+            elif kind == "rect":
+                if it["w"] * scale < 0.2:
+                    continue
+                self.create_rectangle(ox + it["x"] * scale, oy + it["y"] * scale,
+                                      ox + (it["x"] + it["w"]) * scale, oy + (it["y"] + it["h"]) * scale,
+                                      fill=it["fill"], outline="")
+            elif kind == "oval":
+                if it["r"] <= 0:
+                    continue
+                cx, cy, r = ox + it["x"] * scale, oy + it["y"] * scale, it["r"] * scale
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=it["fill"], outline="")
+            elif kind == "poly":
+                points = [ox + n * scale if i % 2 == 0 else oy + n * scale for i, n in enumerate(it["p"])]
+                self.create_polygon(points, fill=it["fill"], outline="")
+            elif kind == "text":
+                pixels = max(6, int(round(it["size"] * scale)))
+                weight = "bold" if it["bold"] else "normal"
+                anchor = {"left": "w", "center": "center", "right": "e"}[it["align"]]
+                self.create_text(ox + it["x"] * scale, oy + it["y"] * scale, text=it["s"], fill=it["color"],
+                                 anchor=anchor, font=(scene["font"], -pixels, weight))
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -1169,39 +1528,247 @@ class App:
 
     # ---------- вид и OBS ----------
 
+    SHAPE_PRESETS = {
+        "bar": {"title_pos": "top-left", "current_pos": "top-right", "goal_pos": "top-right",
+                "percent_pos": "hidden"},
+        "ring": {"title_pos": "top-center", "current_pos": "in-center", "goal_pos": "in-center",
+                 "percent_pos": "hidden"},
+    }
+
+    def vset(self, key, value):
+        view = self.store.data["settings"]["view"]
+        if key == "shape" and value != view["shape"]:
+            view.update(self.SHAPE_PRESETS[value])
+            labels = dict(POSITIONS)
+            for pos_key in self.SHAPE_PRESETS[value]:
+                if pos_key in self.v_menus:
+                    self.v_menus[pos_key].set(labels[view[pos_key]])
+        view[key] = value
+        if self._view_job:
+            self.root.after_cancel(self._view_job)
+        self._view_job = self.root.after(120, self._apply_view)
+
+    def _apply_view(self):
+        self._view_job = None
+        self.store.save()
+        self.refresh_all()
+
+    def v_row(self, parent, title):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=4)
+        self.label(row, title, 13, False, C["muted"], width=150, anchor="w").pack(side="left")
+        return row
+
+    def v_option(self, parent, title, key, choices):
+        row = self.v_row(parent, title)
+        by_label = {label: value for value, label in choices}
+        current = self.store.data["settings"]["view"][key]
+        menu = ctk.CTkOptionMenu(row, values=[label for _, label in choices], width=220, height=34,
+                                 fg_color=C["card2"], button_color=C["line"], button_hover_color=C["muted"],
+                                 dropdown_fg_color=C["card"], dropdown_hover_color=C["line"],
+                                 text_color=C["text"], font=font(13), dropdown_font=font(13),
+                                 command=lambda label: self.vset(key, by_label[label]))
+        menu.set(dict((value, label) for value, label in choices).get(current, choices[0][1]))
+        menu.pack(side="left")
+        self.v_menus[key] = menu
+
+    def v_slider(self, parent, title, key, low, high):
+        row = self.v_row(parent, title)
+        shown = self.label(row, str(self.store.data["settings"]["view"][key]), 13, True, width=40, anchor="e")
+
+        def changed(value):
+            number = int(round(value))
+            shown.configure(text=str(number))
+            self.vset(key, number)
+
+        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=200,
+                               progress_color=C["accent2"], button_color=C["accent"],
+                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"],
+                               command=changed)
+        slider.set(self.store.data["settings"]["view"][key])
+        slider.pack(side="left", padx=(0, 8))
+        shown.pack(side="left")
+
+    def v_switch(self, parent, title, key):
+        switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
+                               progress_color=C["accent"], button_color="#ffffff", fg_color=C["line"],
+                               command=lambda: self.vset(key, bool(switch.get())))
+        if self.store.data["settings"]["view"][key]:
+            switch.select()
+        switch.pack(anchor="w", padx=22, pady=6)
+
+    def v_font(self, parent):
+        import tkinter.font as tkfont
+        row = self.v_row(parent, "Шрифт")
+        installed = sorted({name for name in tkfont.families(self.root) if not name.startswith("@")})
+        values = FONT_CHOICES + [name for name in installed if name not in FONT_CHOICES]
+        box = ctk.CTkComboBox(row, values=values, width=220, height=34, fg_color=C["card2"],
+                              border_color=C["line"], button_color=C["line"], button_hover_color=C["muted"],
+                              dropdown_fg_color=C["card"], dropdown_hover_color=C["line"], text_color=C["text"],
+                              font=font(13), dropdown_font=font(13),
+                              command=lambda name: self.vset("font", name))
+        box.set(self.store.data["settings"]["view"]["font"])
+        box.pack(side="left")
+        box.bind("<Return>", lambda event: self.vset("font", box.get().strip() or "Segoe UI"))
+
+    def effective_color(self, key):
+        settings = self.store.data["settings"]
+        view = settings["view"]
+        if view.get(key):
+            return view[key]
+        if key == "bar2_color":
+            return mix(settings["bar_color"], "#ffffff", 0.38)
+        if key == "track_color":
+            return mix(settings["bg_color"], settings["text_color"], 0.2)
+        return settings["text_color"]
+
+    def v_color(self, parent, title, key, scope="view"):
+        row = self.v_row(parent, title)
+        auto = scope == "view"
+        start = self.effective_color(key) if auto else self.store.data["settings"][key]
+        swatch = ctk.CTkButton(row, text="", width=70, height=32, corner_radius=10, border_width=1,
+                               border_color=C["line"], fg_color=start, hover_color=start,
+                               command=(lambda k=key: self.pick_view_color(k)) if auto
+                               else (lambda k=key: self.pick_color(k)))
+        swatch.pack(side="left")
+        if auto:
+            self.view_swatches[key] = swatch
+            self.button(row, "Авто", lambda k=key: self.vset(k, ""), "soft", 70).pack(side="left", padx=(8, 0))
+        else:
+            self.swatches[key] = swatch
+
+    def pick_view_color(self, key):
+        picked = colorchooser.askcolor(color=self.effective_color(key), parent=self.root)
+        if picked and picked[1]:
+            self.vset(key, picked[1])
+
+    def section(self, parent, row, column, title, hint=None, span=1):
+        card = self.card(parent)
+        card.grid(row=row, column=column, columnspan=span, sticky="nsew", padx=(0, 12) if column == 0 and span == 1
+                  else (0, 0), pady=(0, 12))
+        self.label(card, title, 15, True).pack(anchor="w", padx=22, pady=(16, 6))
+        if hint:
+            self.label(card, hint, 12, False, C["muted"], justify="left", wraplength=360).pack(
+                anchor="w", padx=22, pady=(0, 6))
+        return card
+
     def build_view(self):
         page = self.new_page("view")
-        colors = self.card(page)
-        colors.grid(row=0, column=0, sticky="ew", pady=(0, 14))
-        self.label(colors, "Цвета шкалы в OBS", 15, True).pack(anchor="w", padx=24, pady=(18, 8))
+        page.grid_rowconfigure(0, weight=0)
+        page.grid_rowconfigure(1, weight=1)
         self.swatches = {}
-        for key, title in (("bar_color", "Цвет полосы"), ("bg_color", "Фон плашки"), ("text_color", "Текст")):
-            row = ctk.CTkFrame(colors, fg_color="transparent")
-            row.pack(fill="x", padx=24, pady=5)
-            self.label(row, title, 13, False, C["muted"], width=130, anchor="w").pack(side="left")
-            swatch = ctk.CTkButton(row, text="", width=70, height=34, corner_radius=10, border_width=1,
-                                   border_color=C["line"], fg_color=self.store.data["settings"][key],
-                                   hover_color=self.store.data["settings"][key],
-                                   command=lambda k=key: self.pick_color(k))
-            swatch.pack(side="left", padx=12)
-            self.button(row, "Выбрать цвет", lambda k=key: self.pick_color(k), "soft", 140).pack(side="left")
-            self.swatches[key] = swatch
-        ctk.CTkFrame(colors, fg_color="transparent", height=14).pack()
+        self.view_swatches = {}
+        self.v_menus = {}
+        self._view_job = None
+        self.preview_pct = None
 
-        obs = self.card(page)
-        obs.grid(row=1, column=0, sticky="ew")
-        self.label(obs, "Подключение к OBS", 15, True).pack(anchor="w", padx=24, pady=(18, 4))
+        prev = self.card(page)
+        prev.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        head = ctk.CTkFrame(prev, fg_color="transparent")
+        head.pack(fill="x", padx=22, pady=(14, 6))
+        self.label(head, "Предпросмотр: так шкала выглядит в OBS", 15, True).pack(side="left")
+        self.size_label = self.label(head, "", 12, False, C["muted"])
+        self.size_label.pack(side="right")
+        self.preview = ScenePreview(prev, height=270)
+        self.preview.pack(fill="x", padx=14, pady=(0, 8))
+        test = ctk.CTkFrame(prev, fg_color="transparent")
+        test.pack(fill="x", padx=22, pady=(0, 14))
+        self.label(test, "Проба заполнения", 12, False, C["muted"]).pack(side="left")
+        self.test_value = self.label(test, "реальные данные", 12, True, width=110, anchor="e")
+        self.test_value.pack(side="left", padx=(10, 0))
+
+        def sample(value):
+            self.preview_pct = int(round(value))
+            self.test_value.configure(text="%d%%" % self.preview_pct)
+            self.refresh_all()
+
+        def real():
+            self.preview_pct = None
+            self.test_value.configure(text="реальные данные")
+            self.refresh_all()
+
+        slider = ctk.CTkSlider(test, from_=0, to=100, number_of_steps=100, width=300, progress_color=C["accent2"],
+                               button_color=C["accent"], fg_color=C["line"], command=sample)
+        slider.set(40)
+        slider.pack(side="left", padx=12)
+        self.button(test, "Реальные данные", real, "soft", 170).pack(side="left")
+
+        scroll = ctk.CTkScrollableFrame(page, fg_color="transparent", corner_radius=0,
+                                        scrollbar_button_color=C["line"], scrollbar_button_hover_color=C["muted"])
+        scroll.grid(row=1, column=0, sticky="nsew")
+        scroll.grid_columnconfigure(0, weight=1, uniform="cols")
+        scroll.grid_columnconfigure(1, weight=1, uniform="cols")
+
+        form = self.section(scroll, 0, 0, "Форма и стиль")
+        self.v_option(form, "Форма", "shape", SHAPES)
+        self.v_option(form, "Стиль", "style", STYLES)
+        self.v_slider(form, "Ширина, px", "width", 300, 1400)
+        self.v_slider(form, "Толщина полосы", "bar_height", 8, 80)
+        self.v_slider(form, "Размер круга", "ring_size", 120, 420)
+        self.v_slider(form, "Толщина круга", "ring_thickness", 6, 90)
+        self.v_slider(form, "Скругление плашки", "box_radius", 0, 50)
+        self.v_slider(form, "Отступ", "padding", 6, 50)
+        self.v_switch(form, "Фон плашки (выключите, чтобы был прозрачный)", "bg_on")
+        ctk.CTkFrame(form, fg_color="transparent", height=10).pack()
+
+        texts = self.section(scroll, 1, 0, "Шрифты и размеры")
+        self.v_font(texts)
+        self.v_slider(texts, "Название", "title_size", 10, 90)
+        self.v_slider(texts, "Суммы", "amount_size", 10, 90)
+        self.v_slider(texts, "Процент", "percent_size", 10, 70)
+        self.v_slider(texts, "Следующая цель", "next_size", 10, 50)
+        self.v_slider(texts, "Список ступеней", "list_size", 10, 40)
+        ctk.CTkFrame(texts, fg_color="transparent", height=10).pack()
+
+        where = self.section(scroll, 0, 1, "Что и где показывать",
+                             "Если два элемента стоят в одном месте, они пишутся рядом. "
+                             "Например, «Накоплено» и «Цель» вместе дают «1 200 / 5 000 ₽».")
+        self.v_option(where, "Название", "title_pos", POSITIONS)
+        self.v_option(where, "Накоплено", "current_pos", POSITIONS)
+        self.v_option(where, "Цель (сумма)", "goal_pos", POSITIONS)
+        self.v_option(where, "Процент", "percent_pos", POSITIONS)
+        self.v_switch(where, "Строка «Следующая цель»", "show_next")
+        self.v_switch(where, "Список ступеней", "show_list")
+        ctk.CTkFrame(where, fg_color="transparent", height=10).pack()
+
+        colors = self.section(scroll, 1, 1, "Цвета", "«Авто» берёт цвет из основных: текст или подходящий оттенок.")
+        self.v_color(colors, "Полоса", "bar_color", "settings")
+        self.v_color(colors, "Второй цвет градиента", "bar2_color")
+        self.v_color(colors, "Подложка полосы", "track_color")
+        self.v_color(colors, "Фон плашки", "bg_color", "settings")
+        self.v_color(colors, "Текст", "text_color", "settings")
+        self.v_color(colors, "Название", "title_color")
+        self.v_color(colors, "Суммы и процент", "amount_color")
+        ctk.CTkFrame(colors, fg_color="transparent", height=10).pack()
+
+        obs = self.section(scroll, 2, 0, "Подключение к OBS", span=2)
         self.label(obs, "Источники → «+» → Браузер → поставьте галочку «Локальный файл» и вставьте путь:",
-                   12, False, C["muted"]).pack(anchor="w", padx=24, pady=(0, 10))
+                   12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
         path = os.path.join(OVERLAY_DIR, "goal.html")
         row = ctk.CTkFrame(obs, fg_color="transparent")
-        row.pack(fill="x", padx=24, pady=(0, 6))
-        field = self.entry(row, 640, value=path)
+        row.pack(fill="x", padx=22, pady=(0, 6))
+        field = self.entry(row, 560, value=path)
         field.configure(state="readonly")
         field.pack(side="left")
         self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="left", padx=14)
-        self.label(obs, "Размер источника подберите по числу ступеней, например 700 × 320.",
-                   12, False, C["muted"]).pack(anchor="w", padx=24, pady=(6, 20))
+        self.obs_size = self.label(obs, "", 13, True)
+        self.obs_size.pack(anchor="w", padx=22, pady=(6, 18))
+
+    def update_preview(self, snapshot):
+        view = self.store.data["settings"]["view"]
+        real_scene = snapshot["scene"]
+        self.size_label.configure(text="%d × %d px" % (real_scene["w"], real_scene["h"]))
+        self.obs_size.configure(text="Размер источника в OBS: ширина %d, высота %d" % (real_scene["w"],
+                                                                                        real_scene["h"]))
+        sample = dict(snapshot)
+        if self.preview_pct is not None and snapshot["max"] > 0:
+            total = snapshot["max"] * self.preview_pct / 100.0
+            sample["total"] = total
+            sample["tiers"] = [dict(t, done=total + 1e-9 >= t["amount"]) for t in snapshot["tiers"]]
+        self.preview.show(build_scene(sample, view))
+        for key, swatch in self.view_swatches.items():
+            color = self.effective_color(key)
+            swatch.configure(fg_color=color, hover_color=color)
 
     # ---------- обновление экрана ----------
 
@@ -1265,7 +1832,9 @@ class App:
         for key, swatch in self.swatches.items():
             color = self.store.data["settings"][key]
             swatch.configure(fg_color=color, hover_color=color)
+        snapshot["scene"] = build_scene(snapshot, self.store.data["settings"]["view"])
         write_overlay_state(snapshot)
+        self.update_preview(snapshot)
 
     def set_status(self, key, text):
         self.status_text[key] = text
