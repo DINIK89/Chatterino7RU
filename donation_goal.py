@@ -233,7 +233,7 @@ FONT_CHOICES = ["Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calib
 
 VIEW_DEFAULTS = {
     "shape": "bar", "style": "flat", "font": "Segoe UI",
-    "width": 700, "padding": 18, "box_radius": 14, "bg_on": True, "bg_alpha": 100,
+    "width": 700, "obs_scale": 100, "padding": 18, "box_radius": 14, "bg_on": True, "bg_alpha": 100,
     "bar_height": 26, "ring_size": 200, "ring_thickness": 24, "bar_stroke": 0, "show_ticks": True,
     "title_size": 26, "amount_size": 22, "percent_size": 18, "next_size": 18, "list_size": 16,
     "title_bold": True, "amount_bold": True, "next_bold": False, "text_fx": "none", "line_gap_pct": 135,
@@ -498,12 +498,25 @@ def build_scene(snap, view):
                    for side in ("left", "center", "right")]
         return max(heights)
 
+    def fit_size(text, size, bold, limit):
+        """Если надпись не влезает по ширине, уменьшаем её шрифт."""
+        try:
+            width_now = pil_font(v["font"], bold, 100).getlength(text) * size / 100.0
+        except Exception:
+            return size
+        if width_now <= limit or width_now <= 0:
+            return size
+        return max(8, int(size * limit / width_now))
+
     def emit_zone(items, zone, top, left, right):
         for side, x, align in (("left", left, "left"), ("center", (left + right) / 2.0, "center"),
                                ("right", right, "right")):
             y = top
             for line in lines("%s-%s" % (zone, side)):
                 text, size, color, bold = line[:4]
+                both = bool(lines("%s-left" % zone) and lines("%s-right" % zone)) and side != "center"
+                limit = (right - left) * (0.48 if both else 1.0) - (size * 0.9 if len(line) > 4 else 0)
+                size = fit_size(text, size, bold, limit)
                 mid_y = y + size * gap_k / 2.0
                 if len(line) > 4 and align == "left":
                     dot = size * 0.26
@@ -551,7 +564,7 @@ def build_scene(snap, view):
     height = int(round(y + pad))
     if v["bg_on"]:
         items.insert(0, _rrect(0, 0, width, height, int(v["box_radius"]), bg, int(v["bg_alpha"]) / 100.0))
-    return {"w": width, "h": height, "font": v["font"], "items": items}
+    return {"w": width, "h": height, "zoom": int(v["obs_scale"]) / 100.0, "font": v["font"], "items": items}
 
 
 # ======================= ОВЕРЛЕЙ ДЛЯ OBS =======================
@@ -663,9 +676,8 @@ function drawItem(it, family) {
 var SC = S;
 
 function draw(scene) {
-  // Содержимое подгоняется под размер источника в OBS: увеличили источник - картинка осталась чёткой.
-  var fit = Math.min(window.innerWidth / scene.w, window.innerHeight / scene.h);
-  if (!isFinite(fit) || fit <= 0) { fit = 1; }
+  // Размер на странице = размер сцены x масштаб из программы (по умолчанию 100%).
+  var fit = scene.zoom > 0 ? scene.zoom : 1;
   SC = S * fit;
   var pw = Math.round(scene.w * SC), ph = Math.round(scene.h * SC);
   if (cv.width !== pw || cv.height !== ph) {
@@ -2234,7 +2246,8 @@ class App:
         form = self.section(scroll, 1, 0, "Форма и стиль")
         self.v_option(form, "Форма", "shape", SHAPES)
         self.v_option(form, "Стиль", "style", STYLES)
-        self.v_slider(form, "Ширина, px", "width", 300, 1400)
+        self.v_slider(form, "Ширина, px", "width", 100, 1400, 4000)
+        self.v_slider(form, "Масштаб в OBS, %", "obs_scale", 50, 400, 800)
         self.v_slider(form, "Толщина полосы", "bar_height", 8, 80)
         self.v_slider(form, "Размер круга", "ring_size", 120, 420)
         self.v_slider(form, "Толщина круга", "ring_thickness", 6, 90)
@@ -2303,9 +2316,10 @@ class App:
     def update_preview(self, snapshot):
         view = self.store.data["settings"]["view"]
         real_scene = snapshot["scene"]
-        self.size_label.configure(text="%d × %d px" % (real_scene["w"], real_scene["h"]))
-        self.obs_size.configure(text="Размер источника в OBS: ширина %d, высота %d" % (real_scene["w"],
-                                                                                        real_scene["h"]))
+        zoom = real_scene.get("zoom", 1.0)
+        shown_w, shown_h = int(round(real_scene["w"] * zoom)), int(round(real_scene["h"] * zoom))
+        self.size_label.configure(text="%d × %d px" % (shown_w, shown_h))
+        self.obs_size.configure(text="Размер источника в OBS: ширина %d, высота %d" % (shown_w, shown_h))
         sample = dict(snapshot)
         if self.preview_pct is not None and snapshot["max"] > 0:
             total = snapshot["max"] * self.preview_pct / 100.0
