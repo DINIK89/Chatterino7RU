@@ -818,6 +818,21 @@ BANS_HTML = """<!DOCTYPE html>
   .time { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
   .bar { position: absolute; left: 0; bottom: 0; height: 4px; }
   .back .time { display: none; }
+  .count { position: absolute; right: 10px; top: 6px; font-size: 12px; opacity: 0.7; }
+  /* компактно: маленькие плашки в ряд */
+  .m-compact #list { flex-direction: row; flex-wrap: wrap; gap: 6px; align-items: flex-start; padding: 4px; }
+  .m-compact .card { min-width: 0; gap: 8px; padding: 5px 12px 8px 6px; box-shadow: 0 3px 10px rgba(0,0,0,0.35); }
+  .m-compact .ava { width: 28px; height: 28px; font-size: 14px; box-shadow: 0 0 0 2px rgba(255,255,255,0.2); }
+  .m-compact .info { flex-direction: row; align-items: center; gap: 8px; flex: none; }
+  .m-compact .title { display: none; }
+  .m-compact .nick { font-size: 15px; max-width: 150px; }
+  .m-compact .time { font-size: 15px; line-height: 1; }
+  .m-compact .bar { height: 3px; }
+  .m-compact .back .title { display: block; font-size: 12px; letter-spacing: 0; text-transform: none; }
+  .m-compact .count { display: none; }
+  .m-compact .back .nick { order: 1; }
+  .m-compact .back .title { order: 2; opacity: 0.7; }
+  .m-rotate .card { min-width: 330px; }
 </style>
 </head>
 <body>
@@ -839,6 +854,7 @@ function applyStyle(st) {
   style = st;
   list.style.fontFamily = '"' + st.font + '", "Segoe UI", Arial, sans-serif';
   list.style.zoom = (st.scale || 100) / 100;
+  document.body.className = "m-" + (st.mode || "compact");
   list.style.setProperty("--bar", st.bar);
 }
 
@@ -865,8 +881,10 @@ function makeCard(c) {
   var bar = document.createElement("div");
   bar.className = "bar";
   bar.style.background = style.bar;
-  el.appendChild(ava); el.appendChild(info); el.appendChild(bar);
-  return { el: el, title: info.querySelector(".title"), time: info.querySelector(".time"), bar: bar, data: c,
+  var count = document.createElement("div");
+  count.className = "count";
+  el.appendChild(ava); el.appendChild(info); el.appendChild(bar); el.appendChild(count);
+  return { el: el, count: count, title: info.querySelector(".title"), time: info.querySelector(".time"), bar: bar, data: c,
            gone: false };
 }
 
@@ -891,8 +909,20 @@ function remove(id) {
   setTimeout(function () { if (card.el.parentNode) { card.el.parentNode.removeChild(card.el); } delete cards[id]; }, 480);
 }
 
+function rotate(now) {
+  var alive = Object.keys(cards).filter(function (id) { return !cards[id].gone; });
+  var rot = style && style.mode === "rotate";
+  var shown = rot && alive.length ? alive[Math.floor(now / 4000) % alive.length] : null;
+  alive.forEach(function (id, i) {
+    var card = cards[id];
+    card.el.style.display = (!rot || id === shown) ? "" : "none";
+    card.count.textContent = (rot && alive.length > 1) ? (i + 1) + "/" + alive.length : "";
+  });
+}
+
 function tick() {
   var now = Date.now();
+  rotate(now);
   Object.keys(cards).forEach(function (id) {
     var card = cards[id], c = card.data;
     if (card.gone) { return; }
@@ -1385,6 +1415,7 @@ BANS_DEFAULTS = {
     "protect_vips": False,
     "protect_subs": False,
     "scale": 100,
+    "mode": "compact",
     "client_id": "",
     "token": "",
     "refresh_token": "",
@@ -3551,7 +3582,8 @@ class App:
         number = int(bg[1:], 16)
         return {"font": settings["view"]["font"], "bar": settings["bar_color"], "text": settings["text_color"],
                 "bgRgba": "rgba(%d,%d,%d,0.9)" % (number >> 16, (number >> 8) & 255, number & 255),
-                "radius": int(settings["view"]["box_radius"]), "scale": int(self.bans.d["scale"])}
+                "radius": int(settings["view"]["box_radius"]), "scale": int(self.bans.d["scale"]),
+                "mode": self.bans.d.get("mode", "compact")}
 
     def bans_tick(self):
         if self.bans.tick():
@@ -4009,6 +4041,16 @@ class App:
         field = self.entry(row, 200, value=path)
         field.configure(state="readonly")
         field.pack(side="left", fill="x", expand=True)
+        row = self.v_row(obs, "Вид карточек")
+        modes = {"Компактные (в ряд, мало места)": "compact", "Крупные (друг под другом)": "big",
+                 "По одной (листаются)": "rotate"}
+        menu = ctk.CTkOptionMenu(row, values=list(modes), width=300, height=34, fg_color=C["card2"],
+                                 button_color=C["line"], button_hover_color=C["muted"],
+                                 dropdown_fg_color=C["card"], dropdown_hover_color=C["line"],
+                                 text_color=C["text"], font=font(13), dropdown_font=font(13),
+                                 command=lambda label: self.b_save("mode", modes[label]))
+        menu.set(next((k for k, v in modes.items() if v == self.bans.d["mode"]), list(modes)[0]))
+        menu.pack(side="left")
         self.b_field(obs, "Масштаб карточек, %", "scale", "int", 120)
         ctk.CTkFrame(obs, fg_color="transparent", height=10).pack()
         self.fill_bans_list()
