@@ -822,7 +822,9 @@ BANS_HTML = """<!DOCTYPE html>
   .cd .tm { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 20px; }
   .cd .pg { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; }
   .cd .pg i { display: block; height: 100%; width: var(--w, 50%); background: var(--ac, #cfb2f5); }
-  .cd .cn { position: absolute; right: 8px; top: 5px; font-size: 10px; opacity: .6; }
+  .cd .cn { position: absolute; right: 9px; top: 3px; font-size: 9px; line-height: 1; opacity: .6; }
+  .cd .tm { margin-top: 9px; }
+  .cd .tx { padding-bottom: 3px; }
   .cd.back .tm { display: none; }
 
   .d1 { padding: 10px 16px 12px 10px; border-radius: 18px; color: #fff; }
@@ -2712,6 +2714,7 @@ class App:
         page = self.new_page("home")
         page.grid_columnconfigure(0, weight=3)
         page.grid_columnconfigure(1, weight=2)
+        page.grid_rowconfigure(0, weight=0)
         page.grid_rowconfigure(2, weight=1)
 
         hero = self.card(page)
@@ -2759,6 +2762,7 @@ class App:
 
     def build_goals(self):
         page = self.new_page("goals")
+        page.grid_rowconfigure(0, weight=0)
         page.grid_rowconfigure(1, weight=1)
 
         top = self.card(page)
@@ -2979,7 +2983,7 @@ class App:
                        relief="flat", highlightthickness=1, highlightbackground=C["line"],
                        highlightcolor=C["accent2"], font=("Segoe UI", 11))
         box.insert(0, str(view[key]))
-        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=190,
+        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=120,
                                progress_color=C["accent2"], button_color=C["accent"],
                                button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"])
 
@@ -3005,8 +3009,8 @@ class App:
 
         slider.configure(command=from_slider)
         slider.set(max(low, min(high, view[key])))
-        slider.pack(side="left", padx=(0, 10))
-        box.pack(side="left", ipady=3)
+        box.pack(side="right", ipady=3)
+        slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
         box.bind("<Return>", from_box)
         box.bind("<FocusOut>", from_box)
 
@@ -3170,8 +3174,9 @@ class App:
                   else (0, 0), pady=(0, 12))
         self.label(card, title, 15, True).pack(anchor="w", padx=22, pady=(16, 6))
         if hint:
-            self.label(card, hint, 12, False, C["muted"], justify="left", wraplength=360).pack(
-                anchor="w", padx=22, pady=(0, 6))
+            hl = self.label(card, hint, 12, False, C["muted"], justify="left", wraplength=300)
+            hl.pack(anchor="w", padx=22, pady=(0, 6))
+            card.bind("<Configure>", lambda e, w=hl: w.configure(wraplength=max(180, e.width - 50)))
         return card
 
     def build_view(self):
@@ -3228,8 +3233,9 @@ class App:
         trow = ctk.CTkFrame(themes_card, fg_color="transparent")
         trow.pack(fill="x", padx=22, pady=(0, 16))
         for index, theme in enumerate(THEMES):
-            self.button(trow, theme[0], lambda i=index: self.apply_theme(i), "soft", 112).pack(side="left",
-                                                                                              padx=(0, 8))
+            trow.grid_columnconfigure(index, weight=1, uniform="th")
+            self.button(trow, theme[0], lambda i=index: self.apply_theme(i), "soft", 60).grid(
+                row=0, column=index, sticky="ew", padx=(0, 8 if index < len(THEMES) - 1 else 0))
 
         form = self.section(scroll, 1, 0, "Форма и стиль")
         self.v_option(form, "Форма", "shape", SHAPES)
@@ -3271,7 +3277,7 @@ class App:
         self.v_option(where, "Процент", "percent_pos", POSITIONS)
         self.v_option(where, "Следующая цель", "next_pos", POSITIONS)
         self.v_option(where, "Список ступеней", "list_pos", LIST_POSITIONS)
-        self.v_text(where, "Текст «Следующая цель»", "next_label")
+        self.v_text(where, "Подпись цели", "next_label")
         self.v_text(where, "Когда все цели готовы", "done_text")
         ctk.CTkFrame(where, fg_color="transparent", height=10).pack()
 
