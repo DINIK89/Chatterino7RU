@@ -124,6 +124,8 @@ class Store:
         merge_defaults(self.data["bans"], BANS_DEFAULTS)
         if self.data["bans"]["ban_words"].strip().lower() == "бан":
             self.data["bans"]["ban_words"] = BAN_WORDS_DEFAULT
+        if self.data["bans"]["mode"] not in ("rotate", "row"):
+            self.data["bans"]["mode"] = "rotate"
         if self.data["bans"]["unban_words"].strip().lower() == "разбан":
             self.data["bans"]["unban_words"] = UNBAN_WORDS_DEFAULT
         view = self.data["settings"]["view"]
@@ -800,48 +802,106 @@ BANS_HTML = """<!DOCTYPE html>
 <title>Отстранения</title>
 <style>
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
-  #list { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; padding: 8px;
-          transform-origin: top left; }
-  .card { position: relative; display: flex; align-items: center; gap: 14px; min-width: 330px; box-sizing: border-box;
-          padding: 12px 22px 14px 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.16);
-          box-shadow: 0 8px 26px rgba(0,0,0,0.38); animation: pop 0.4s cubic-bezier(.2,.9,.3,1.2); }
-  .card.out { animation: bye 0.45s ease-in forwards; }
-  @keyframes pop { from { opacity: 0; transform: translateX(-30px) scale(0.92); } to { opacity: 1; transform: none; } }
-  @keyframes bye { to { opacity: 0; transform: translateX(-30px) scale(0.92); } }
-  .ava { flex: none; width: 62px; height: 62px; border-radius: 50%; overflow: hidden; display: flex;
-         align-items: center; justify-content: center; font-weight: 700; font-size: 28px; color: #fff;
-         box-shadow: 0 0 0 3px rgba(255,255,255,0.2); }
-  .ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-  .title { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.8; }
-  .nick { font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .time { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
-  .bar { position: absolute; left: 0; bottom: 0; height: 4px; }
-  .back .time { display: none; }
-  .count { position: absolute; right: 10px; top: 6px; font-size: 12px; opacity: 0.7; }
-  /* компактно: маленькие плашки в ряд */
-  .m-compact #list { flex-direction: row; flex-wrap: wrap; gap: 6px; align-items: flex-start; padding: 4px; }
-  .m-compact .card { min-width: 0; gap: 8px; padding: 5px 12px 8px 6px; box-shadow: 0 3px 10px rgba(0,0,0,0.35); }
-  .m-compact .ava { width: 28px; height: 28px; font-size: 14px; box-shadow: 0 0 0 2px rgba(255,255,255,0.2); }
-  .m-compact .info { flex-direction: row; align-items: center; gap: 8px; flex: none; }
-  .m-compact .title { display: none; }
-  .m-compact .nick { font-size: 15px; max-width: 150px; }
-  .m-compact .time { font-size: 15px; line-height: 1; }
-  .m-compact .bar { height: 3px; }
-  .m-compact .back .title { display: block; font-size: 12px; letter-spacing: 0; text-transform: none; }
-  .m-compact .count { display: none; }
-  .m-compact .back .nick { order: 1; }
-  .m-compact .back .title { order: 2; opacity: 0.7; }
-  .m-rotate .card { min-width: 330px; }
+  #wrap { transform-origin: top left; display: inline-block; }
+  #stage { position: relative; }
+  .m-rotate #stage { overflow: hidden; perspective: 900px; }
+  .m-row #stage { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; padding: 14px; }
+  .m-rotate .cd { position: absolute; left: 14px; top: 14px; display: none; width: max-content; }
+  .m-row .cd { position: relative; }
+
+  .cd { display: flex; align-items: center; gap: 10px; min-width: 250px; max-width: 330px; box-sizing: border-box;
+        opacity: var(--all, 1); font-family: inherit; }
+  .cd > .bgl { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: inherit; opacity: var(--bga, 1); pointer-events: none; }
+  .cd > .pgw { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+  .cd > .av, .cd > .rg, .cd > .tx, .cd > .tm, .cd > .cn { position: relative; }
+  .cd .av { flex: none; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #fff; border-radius: 50%; overflow: hidden; }
+  .cd .av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cd .tx { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .cd .tt { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; opacity: .75; }
+  .cd .nk { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd .tm { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 20px; }
+  .cd .pg { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; }
+  .cd .pg i { display: block; height: 100%; width: var(--w, 50%); background: var(--ac, #cfb2f5); }
+  .cd .cn { position: absolute; right: 8px; top: 5px; font-size: 10px; opacity: .6; }
+  .cd.back .tm { display: none; }
+
+  .d1 { padding: 10px 16px 12px 10px; border-radius: 18px; color: #fff; }
+  .d1 .bgl { background: rgba(255,255,255,.14); backdrop-filter: blur(14px); border: 1px solid rgba(255,255,255,.28); box-shadow: 0 8px 26px rgba(0,0,0,.28); }
+  .d1 .av { width: 42px; height: 42px; background: linear-gradient(135deg,#b794ff,#6ea8ff); font-size: 19px; }
+  .d1 .pg { --ac: rgba(255,255,255,.8); height: 2px; }
+  .d2 { padding: 9px 16px 11px 9px; border-radius: 12px; color: #bff4ff; }
+  .d2 .bgl { background: #0b0a12; border: 1.5px solid #54e1ff; box-shadow: 0 0 14px rgba(84,225,255,.55), inset 0 0 12px rgba(84,225,255,.18); }
+  .d2 .av { width: 38px; height: 38px; background: transparent; border: 1.5px solid #ff4fd8; color: #ff9aea; box-shadow: 0 0 10px #ff4fd8; font-size: 17px; }
+  .d2 .tm { color: #ff9aea; text-shadow: 0 0 8px #ff4fd8; } .d2 .nk { text-shadow: 0 0 8px #54e1ff; }
+  .d2 .pg { --ac: #54e1ff; box-shadow: 0 0 8px #54e1ff; }
+  .d3 { padding: 9px 14px 11px 10px; border-radius: 10px; color: #f1ecf7; }
+  .d3 .bgl { background: #17161b; }
+  .d3 .av { width: 32px; height: 32px; background: #3a3548; font-size: 15px; }
+  .d3 .tt { opacity: .5; } .d3 .pg { --ac: #cfb2f5; height: 2px; }
+  .d4 { padding: 10px 16px 12px 10px; border-radius: 14px; color: #1b1822; }
+  .d4 .bgl { background: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+  .d4 .av { width: 40px; height: 40px; background: #1b1822; font-size: 18px; } .d4 .tt { color: #8a8398; opacity: 1; }
+  .d4 .pg { --ac: #7b4cff; height: 4px; }
+  .d5 { padding: 10px 16px 12px 10px; border-radius: 16px; color: #fff; }
+  .d5 .bgl { background: linear-gradient(135deg,#7b4cff,#ff4c8b); box-shadow: 0 8px 22px rgba(123,76,255,.4); }
+  .d5 .av { width: 42px; height: 42px; background: rgba(255,255,255,.25); font-size: 19px; }
+  .d5 .pg { --ac: rgba(255,255,255,.85); height: 4px; }
+  .d6 { padding: 8px 18px 8px 8px; border-radius: 999px; color: #f1ecf7; }
+  .d6 .bgl { background: #1a1820; border: 1px solid #2f2b3a; }
+  .d6 .rg { flex: none; width: 46px; height: 46px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+            background: conic-gradient(#cfb2f5 calc(var(--p, 50) * 1%), #34303f 0); position: relative; }
+  .d6 .av { width: 38px; height: 38px; background: #26232e; font-size: 17px; } .d6 .pgw { display: none; }
+  .d7 { padding: 9px 14px; border-radius: 2px; color: #5bff8a; font-family: Consolas, "Courier New", monospace; }
+  .d7 .bgl { background: #050805; border: 1px solid #1d5a30; }
+  .d7 .av { display: none; } .d7 .tt { opacity: .7; text-transform: none; letter-spacing: 0; font-size: 11px; }
+  .d7 .nk { font-size: 15px; } .d7 .nk::before { content: "> ban "; opacity: .6; } .d7 .tm { font-size: 17px; }
+  .d7 .pg { --ac: #5bff8a; height: 2px; }
+  .d8 { padding: 10px 16px 10px 20px; border-radius: 8px; color: #f1ecf7; }
+  .d8 .bgl { background: #1e1b26; border-left: 8px solid #ff7a59; }
+  .d8 .av { width: 34px; height: 34px; background: #ff7a59; font-size: 16px; } .d8 .pg { --ac: #ff7a59; height: 2px; }
+  .d9 { padding: 9px 14px; border-radius: 12px; color: #111; }
+  .d9 .bgl { background: #ffd84d; border: 3px solid #111; box-shadow: 5px 5px 0 #111; }
+  .d9 .av { width: 36px; height: 36px; background: #ff5d8f; border: 3px solid #111; font-size: 16px; }
+  .d9 .tt { opacity: 1; font-weight: 800; } .d9 .nk { font-weight: 800; } .d9 .tm { font-weight: 800; } .d9 .pg { --ac: #111; height: 5px; }
+  .d10 { padding: 4px 6px 8px 4px; gap: 8px; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.9); }
+  .d10 .bgl { background: transparent; }
+  .d10 .av { width: 24px; height: 24px; background: #7b4cff; font-size: 12px; }
+  .d10 .cn { display: none; } .d10 .tt { display: none; } .d10 .nk { font-size: 15px; } .d10 .tm { font-size: 15px; opacity: .9; }
+  .d10 .pg { height: 2px; background: rgba(255,255,255,.25); --ac: #fff; }
+
+  /* эффекты смены; длительность берётся из --dur */
+  .e-slideleft  .out { animation: slOut var(--dur,.6s) ease forwards; } .e-slideleft  .in { animation: slIn var(--dur,.6s) ease; }
+  .e-slideright .out { animation: srOut var(--dur,.6s) ease forwards; } .e-slideright .in { animation: srIn var(--dur,.6s) ease; }
+  .e-slideup    .out { animation: suOut var(--dur,.6s) ease forwards; } .e-slideup    .in { animation: suIn var(--dur,.6s) ease; }
+  .e-slidedown  .out { animation: sdOut var(--dur,.6s) ease forwards; } .e-slidedown  .in { animation: sdIn var(--dur,.6s) ease; }
+  .e-fade       .out { animation: fOut var(--dur,.6s) ease forwards; }  .e-fade       .in { animation: fIn var(--dur,.6s) ease; }
+  .e-zoom       .out { animation: zOut var(--dur,.6s) ease forwards; }  .e-zoom       .in { animation: zIn var(--dur,.6s) ease; }
+  .e-cube       .out { animation: cOut var(--dur,.6s) ease forwards; transform-origin: 100% 50%; } .e-cube .in { animation: cIn var(--dur,.6s) ease; transform-origin: 0 50%; }
+  .e-flip       .out { animation: flOut var(--dur,.6s) ease forwards; } .e-flip .in { animation: flIn var(--dur,.6s) ease; }
+  .e-flipx      .out { animation: fxOut var(--dur,.6s) ease forwards; } .e-flipx .in { animation: fxIn var(--dur,.6s) ease; }
+  .e-blur       .out { animation: bOut var(--dur,.6s) ease forwards; }  .e-blur .in { animation: bIn var(--dur,.6s) ease; }
+  .e-drop       .out { animation: dpOut var(--dur,.6s) ease-in forwards; } .e-drop .in { animation: dpIn var(--dur,.6s) cubic-bezier(.3,1.5,.5,1); }
+  .m-row .cd.in { animation: fIn .4s ease; } .m-row .cd.out { animation: fOut .45s ease forwards; }
+  @keyframes slOut { to { transform: translateX(-110%); } } @keyframes slIn { from { transform: translateX(110%); } }
+  @keyframes srOut { to { transform: translateX(110%); } }  @keyframes srIn { from { transform: translateX(-110%); } }
+  @keyframes suOut { to { transform: translateY(-130%); } } @keyframes suIn { from { transform: translateY(130%); } }
+  @keyframes sdOut { to { transform: translateY(130%); } }  @keyframes sdIn { from { transform: translateY(-130%); } }
+  @keyframes fOut { to { opacity: 0; } } @keyframes fIn { from { opacity: 0; } }
+  @keyframes zOut { to { opacity: 0; transform: scale(.6); } } @keyframes zIn { from { opacity: 0; transform: scale(1.5); } }
+  @keyframes cOut { to { transform: translateX(-100%) rotateY(-90deg); } } @keyframes cIn { from { transform: translateX(100%) rotateY(90deg); } }
+  @keyframes flOut { to { transform: rotateY(90deg); opacity: 0; } } @keyframes flIn { from { transform: rotateY(-90deg); opacity: 0; } }
+  @keyframes fxOut { to { transform: rotateX(90deg); opacity: 0; } } @keyframes fxIn { from { transform: rotateX(-90deg); opacity: 0; } }
+  @keyframes bOut { to { opacity: 0; filter: blur(12px); } } @keyframes bIn { from { opacity: 0; filter: blur(12px); } }
+  @keyframes dpOut { to { opacity: 0; transform: translateY(40px) scale(.9); } } @keyframes dpIn { from { opacity: 0; transform: translateY(-60px); } }
 </style>
 </head>
-<body>
-<div id="list"></div>
+<body class="e-slideleft m-rotate">
+<div id="wrap"><div id="stage"></div></div>
 <script>
-var list = document.getElementById("list");
-var cards = {};
-var style = null;
-var RETURN_MS = 8000;
+var wrap = document.getElementById("wrap");
+var stage = document.getElementById("stage");
+var cards = {}, order = [], style = null, builtDesign = 0;
+var shownId = null, lastSwitch = 0, RETURN_MS = 8000, PAD = 14;
 
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 function fmt(ms) {
@@ -849,80 +909,128 @@ function fmt(ms) {
   var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return (h > 0 ? h + ":" + pad(m) : pad(m)) + ":" + pad(s % 60);
 }
+function durMs() { return Math.max(100, (style.dur || 0.6) * 1000); }
 
 function applyStyle(st) {
   style = st;
-  list.style.fontFamily = '"' + st.font + '", "Segoe UI", Arial, sans-serif';
-  list.style.zoom = (st.scale || 100) / 100;
-  document.body.className = "m-" + (st.mode || "compact");
-  list.style.setProperty("--bar", st.bar);
+  document.body.className = "e-" + (st.effect || "slideleft") + " m-" + (st.mode === "row" ? "row" : "rotate");
+  wrap.style.zoom = (st.scale || 100) / 100;
+  wrap.style.fontFamily = '"' + st.font + '", "Segoe UI", Arial, sans-serif';
+  var r = document.documentElement.style;
+  r.setProperty("--all", (st.all == null ? 100 : st.all) / 100);
+  r.setProperty("--bga", (st.bg == null ? 100 : st.bg) / 100);
+  r.setProperty("--dur", (st.dur || 0.6) + "s");
 }
 
 function makeCard(c) {
+  var design = style.design || 3;
   var el = document.createElement("div");
-  el.className = "card";
-  el.style.background = style.bgRgba;
-  el.style.color = style.text;
-  el.style.borderRadius = style.radius + "px";
-  var ava = document.createElement("div");
-  ava.className = "ava";
-  ava.style.background = style.bar;
-  var letter = (c.nick || "?").charAt(0).toUpperCase();
-  ava.textContent = letter;
+  el.className = "cd d" + design;
+  var av = '<div class="av"></div>';
+  if (design === 6) { av = '<div class="rg">' + av + '</div>'; }
+  el.innerHTML = '<div class="bgl"></div>' + av + '<div class="tx"><div class="tt"></div><div class="nk"></div></div>' +
+    '<div class="tm"></div><div class="pgw"><div class="pg"><i></i></div></div><div class="cn"></div>';
+  el.querySelector(".nk").textContent = c.nick;
+  var ava = el.querySelector(".av");
+  ava.textContent = (c.nick || "?").charAt(0).toUpperCase();
   if (c.avatar) {
     var img = new Image();
     img.onload = function () { ava.textContent = ""; ava.appendChild(img); };
     img.src = c.avatar;
   }
-  var info = document.createElement("div");
-  info.className = "info";
-  info.innerHTML = '<div class="title"></div><div class="nick"></div><div class="time"></div>';
-  info.querySelector(".nick").textContent = c.nick;
-  var bar = document.createElement("div");
-  bar.className = "bar";
-  bar.style.background = style.bar;
-  var count = document.createElement("div");
-  count.className = "count";
-  el.appendChild(ava); el.appendChild(info); el.appendChild(bar); el.appendChild(count);
-  return { el: el, count: count, title: info.querySelector(".title"), time: info.querySelector(".time"), bar: bar, data: c,
-           gone: false };
+  return { el: el, title: el.querySelector(".tt"), time: el.querySelector(".tm"), bar: el.querySelector(".pg i"),
+           ring: el.querySelector(".rg"), count: el.querySelector(".cn"), data: c, gone: false, timer: 0 };
+}
+
+function clearAll() {
+  Object.keys(cards).forEach(function (id) { if (cards[id].el.parentNode) { cards[id].el.parentNode.removeChild(cards[id].el); } });
+  cards = {}; order = []; shownId = null;
+}
+
+function measure() {
+  if (style.mode === "row") { stage.style.width = ""; stage.style.height = ""; return; }
+  var w = 0, h = 0;
+  order.forEach(function (id) {
+    var el = cards[id].el, was = el.style.display;
+    el.style.display = "flex";
+    w = Math.max(w, el.offsetWidth); h = Math.max(h, el.offsetHeight);
+    el.style.display = was;
+  });
+  stage.style.width = (w + 2 * PAD) + "px";
+  stage.style.height = (h + 2 * PAD) + "px";
 }
 
 function sync(state) {
+  var design = state.style.design || 3;
+  if (builtDesign && design !== builtDesign) { clearAll(); }
+  builtDesign = design;
   applyStyle(state.style);
-  var seen = {};
+  var seen = {}, changed = false;
   state.cards.forEach(function (c) {
     seen[c.id] = true;
-    if (!cards[c.id]) { cards[c.id] = makeCard(c); list.appendChild(cards[c.id].el); }
+    if (!cards[c.id]) {
+      cards[c.id] = makeCard(c); order.push(c.id); stage.appendChild(cards[c.id].el); changed = true;
+      if (style.mode === "row") { cards[c.id].el.classList.add("in"); (function (e) { setTimeout(function () { e.classList.remove("in"); }, 600); })(cards[c.id].el); }
+    }
     cards[c.id].data = c;
   });
-  Object.keys(cards).forEach(function (id) {
-    if (!seen[id] && !cards[id].gone) { remove(id); }
-  });
+  Object.keys(cards).forEach(function (id) { if (!seen[id] && !cards[id].gone) { remove(id); } });
+  if (changed) { measure(); }
+}
+
+function showCard(card) {
+  clearTimeout(card.timer);
+  card.el.style.display = "flex";
+  card.el.classList.remove("out");
+  void card.el.offsetWidth;
+  card.el.classList.add("in");
+  card.timer = setTimeout(function () { card.el.classList.remove("in"); }, durMs() + 60);
+}
+function hideCard(card, done) {
+  clearTimeout(card.timer);
+  card.el.classList.remove("in");
+  void card.el.offsetWidth;
+  card.el.classList.add("out");
+  card.timer = setTimeout(function () {
+    card.el.classList.remove("out"); card.el.style.display = "none"; if (done) { done(); }
+  }, durMs() + 60);
 }
 
 function remove(id) {
   var card = cards[id];
   if (!card) { return; }
   card.gone = true;
-  card.el.classList.add("out");
-  setTimeout(function () { if (card.el.parentNode) { card.el.parentNode.removeChild(card.el); } delete cards[id]; }, 480);
+  var finish = function () {
+    if (card.el.parentNode) { card.el.parentNode.removeChild(card.el); }
+    delete cards[id]; order = order.filter(function (x) { return x !== id; }); measure();
+  };
+  if (style.mode === "row") {
+    card.el.classList.add("out");
+    setTimeout(finish, 500);
+  } else if (shownId === id) {
+    shownId = null; lastSwitch = Date.now();
+    hideCard(card, finish);
+  } else { finish(); }
 }
 
 function rotate(now) {
-  var alive = Object.keys(cards).filter(function (id) { return !cards[id].gone; });
-  var rot = style && style.mode === "rotate";
-  var shown = rot && alive.length ? alive[Math.floor(now / 4000) % alive.length] : null;
-  alive.forEach(function (id, i) {
-    var card = cards[id];
-    card.el.style.display = (!rot || id === shown) ? "" : "none";
-    card.count.textContent = (rot && alive.length > 1) ? (i + 1) + "/" + alive.length : "";
-  });
+  if (style.mode === "row") { return; }
+  var ids = order.filter(function (id) { return !cards[id].gone; });
+  ids.forEach(function (id, i) { cards[id].count.textContent = ids.length > 1 ? (i + 1) + "/" + ids.length : ""; });
+  if (!ids.length) { return; }
+  var every = Math.max(1, style.interval || 3) * 1000;
+  if (shownId === null) {
+    if (now - lastSwitch < durMs() * 0.6) { return; }
+    shownId = ids[0]; lastSwitch = now; showCard(cards[shownId]);
+  } else if (ids.length > 1 && now - lastSwitch >= every) {
+    var next = ids[(ids.indexOf(shownId) + 1) % ids.length];
+    hideCard(cards[shownId]); shownId = next; lastSwitch = now; showCard(cards[next]);
+  }
 }
 
 function tick() {
   var now = Date.now();
-  rotate(now);
+  if (!style) { return; }
   Object.keys(cards).forEach(function (id) {
     var card = cards[id], c = card.data;
     if (card.gone) { return; }
@@ -931,15 +1039,19 @@ function tick() {
     if (back) {
       card.el.classList.add("back");
       card.title.textContent = "Вернулся в чат";
-      card.bar.style.width = "0";
+      card.bar.style.setProperty("--w", "0%");
+      if (card.ring) { card.ring.style.setProperty("--p", 0); }
       if (now - since > RETURN_MS) { remove(id); }
     } else {
+      var left = c.end - now, pct = 100 * left / Math.max(1, c.end - c.start);
       card.el.classList.remove("back");
       card.title.textContent = "Отстранён от чата";
-      card.time.textContent = fmt(c.end - now);
-      card.bar.style.width = (100 * (c.end - now) / Math.max(1, c.end - c.start)) + "%";
+      card.time.textContent = fmt(left);
+      card.bar.style.setProperty("--w", pct + "%");
+      if (card.ring) { card.ring.style.setProperty("--p", pct); }
     }
   });
+  rotate(now);
 }
 
 function load() {
@@ -1394,6 +1506,12 @@ RETURN_SHOW_SECONDS = 8
 BAN_WORDS_DEFAULT = "бан, бань, банить, забань, забанить, забаньте, отстрани, отстранить, ban"
 UNBAN_WORDS_DEFAULT = "разбан, разбань, разбанить, разбаньте, разблокируй, unban"
 IMMUNITY_WORDS_DEFAULT = "иммунитет, имунитет, защита, immunity"
+BAN_DESIGNS = ["Стекло", "Неон", "Минимал тёмная", "Светлая", "Градиент", "Кольцо", "Терминал", "Билет", "Стикер",
+               "Тонкая, без фона"]
+BAN_EFFECTS = [("slideleft", "Слайд влево"), ("slideright", "Слайд вправо"), ("slideup", "Слайд вверх"),
+               ("slidedown", "Слайд вниз"), ("fade", "Плавное растворение"), ("zoom", "Приближение"), ("cube", "Куб"),
+               ("flip", "Переворот по горизонтали"), ("flipx", "Переворот по вертикали"),
+               ("blur", "Растворение с размытием"), ("drop", "Падение с отскоком")]
 
 BANS_DEFAULTS = {
     "enabled": False,
@@ -1415,7 +1533,13 @@ BANS_DEFAULTS = {
     "protect_vips": False,
     "protect_subs": False,
     "scale": 100,
-    "mode": "compact",
+    "mode": "rotate",
+    "design": 3,
+    "effect": "slideleft",
+    "interval": 3,
+    "effect_sec": 0.6,
+    "alpha_all": 100,
+    "alpha_bg": 100,
     "client_id": "",
     "token": "",
     "refresh_token": "",
@@ -1627,7 +1751,7 @@ class BansManager:
         start = self.now()
         with self.lock:
             self.d["active"].append({
-                "id": "t%d" % int(start * 1000), "nick": nick.lower(), "name": nick, "user_id": "",
+                "id": "t%d_%s" % (int(start * 1000), nick.lower()), "nick": nick.lower(), "name": nick, "user_id": "",
                 "avatar": "", "start": start, "end": start + seconds, "minutes": max(1, seconds // 60),
                 "paid": 0, "donor": "тест", "ret": 0})
             self.store.save()
@@ -3580,10 +3704,10 @@ class App:
         settings = self.store.data["settings"]
         bg = settings["bg_color"]
         number = int(bg[1:], 16)
-        return {"font": settings["view"]["font"], "bar": settings["bar_color"], "text": settings["text_color"],
-                "bgRgba": "rgba(%d,%d,%d,0.9)" % (number >> 16, (number >> 8) & 255, number & 255),
-                "radius": int(settings["view"]["box_radius"]), "scale": int(self.bans.d["scale"]),
-                "mode": self.bans.d.get("mode", "compact")}
+        d = self.bans.d
+        return {"font": settings["view"]["font"], "scale": int(d["scale"]), "mode": d["mode"],
+                "design": int(d["design"]), "effect": d["effect"], "interval": max(1.0, float(d["interval"])),
+                "dur": min(3.0, max(0.1, float(d["effect_sec"]))), "all": int(d["alpha_all"]), "bg": int(d["alpha_bg"])}
 
     def bans_tick(self):
         if self.bans.tick():
@@ -3663,14 +3787,19 @@ class App:
         self.test_result.configure(text="Проверка: " + text, text_color=C["good"] if good else C["warn"])
         self.log("Проверка: " + text)
 
-    def show_demo_card(self):
+    def show_demo_card(self, several=False):
         parsed = parse_command(self.test_message.get(), split_words(self.bans.d["ban_words"]),
                                split_words(self.bans.d["unban_words"]), True,
                                split_words(self.bans.d["immunity_words"]))
         nick = parsed["nick"] if parsed and "nick" in parsed else "vasya"
-        self.bans.demo_card(nick)
+        if several:
+            for name, seconds in ((nick, 60), ("Petya_77", 45), ("kolyan_the_great", 30)):
+                self.bans.demo_card(name, seconds)
+            nick = "%s и ещё два ника" % nick
+        else:
+            self.bans.demo_card(nick)
         self.refresh_bans()
-        self.test_result.configure(text="Тестовая карточка для %s показана в OBS на 30 секунд. Если её там нет, "
+        self.test_result.configure(text="Тестовая карточка: %s показана в OBS на время теста. Если её там нет, "
                                         "проверьте путь к bans.html в OBS (ниже) и размер источника." % nick,
                                    text_color=C["good"])
 
@@ -3678,6 +3807,55 @@ class App:
         self.bans.d[key] = value
         self.store.save()
         self.refresh_bans()
+
+    def b_option(self, parent, title, key, choices, width=300):
+        row = self.v_row(parent, title)
+        by_label = {label: value for value, label in choices}
+        menu = ctk.CTkOptionMenu(row, values=[label for _v, label in choices], width=width, height=34,
+                                 fg_color=C["card2"], button_color=C["line"], button_hover_color=C["muted"],
+                                 dropdown_fg_color=C["card"], dropdown_hover_color=C["line"],
+                                 text_color=C["text"], font=font(13), dropdown_font=font(13),
+                                 command=lambda label: self.b_save(key, by_label[label]))
+        current = self.bans.d[key]
+        menu.set(next((label for value, label in choices if value == current), choices[0][1]))
+        menu.pack(side="left")
+
+    def b_slider(self, parent, title, key, low, high):
+        """Ползунок плюс поле с числом; сохраняет с небольшой задержкой, чтобы не писать файл на каждый пиксель."""
+        row = self.v_row(parent, title)
+        box = self.entry(row, 64, value=str(self.bans.d[key]))
+        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=220,
+                               progress_color=C["accent2"], button_color=C["accent"],
+                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"])
+        slider.set(self.bans.d[key])
+        jobs = self.__dict__.setdefault("_slider_jobs", {})
+
+        def save(number):
+            if key in jobs:
+                self.root.after_cancel(jobs[key])
+            jobs[key] = self.root.after(250, lambda: self.b_save(key, number))
+
+        def from_slider(value):
+            number = int(round(value))
+            box.delete(0, "end")
+            box.insert(0, str(number))
+            save(number)
+
+        def from_box(event=None):
+            try:
+                number = max(low, min(high, int(float(box.get().replace(",", ".")))))
+            except ValueError:
+                number = int(self.bans.d[key])
+            box.delete(0, "end")
+            box.insert(0, str(number))
+            slider.set(number)
+            save(number)
+
+        slider.configure(command=from_slider)
+        slider.pack(side="left")
+        box.pack(side="left", padx=12)
+        box.bind("<Return>", from_box)
+        box.bind("<FocusOut>", from_box)
 
     def b_switch(self, parent, title, key):
         switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
@@ -4014,6 +4192,7 @@ class App:
         buttons.pack(anchor="w", padx=22, pady=(8, 4))
         self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
         self.button(buttons, "Показать карточку в OBS", self.show_demo_card, "primary", 240).pack(side="left", padx=10)
+        self.button(buttons, "Показать 3 карточки", lambda: self.show_demo_card(True), "soft", 200).pack(side="left")
         self.test_result = self.label(check, "", 13, False, C["muted"], wraplength=640, justify="left")
         self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
 
@@ -4041,16 +4220,17 @@ class App:
         field = self.entry(row, 200, value=path)
         field.configure(state="readonly")
         field.pack(side="left", fill="x", expand=True)
-        row = self.v_row(obs, "Вид карточек")
-        modes = {"Компактные (в ряд, мало места)": "compact", "Крупные (друг под другом)": "big",
-                 "По одной (листаются)": "rotate"}
-        menu = ctk.CTkOptionMenu(row, values=list(modes), width=300, height=34, fg_color=C["card2"],
-                                 button_color=C["line"], button_hover_color=C["muted"],
-                                 dropdown_fg_color=C["card"], dropdown_hover_color=C["line"],
-                                 text_color=C["text"], font=font(13), dropdown_font=font(13),
-                                 command=lambda label: self.b_save("mode", modes[label]))
-        menu.set(next((k for k, v in modes.items() if v == self.bans.d["mode"]), list(modes)[0]))
-        menu.pack(side="left")
+        self.b_option(obs, "Дизайн", "design", [(i + 1, name) for i, name in enumerate(BAN_DESIGNS)])
+        self.b_option(obs, "Показ", "mode", [("rotate", "По одной (карточки сменяют друг друга)"),
+                                            ("row", "Все сразу (в ряд)")], 340)
+        self.b_option(obs, "Эффект смены", "effect", BAN_EFFECTS)
+        self.b_field(obs, "Менять каждые, сек", "interval", "float", 120)
+        self.b_field(obs, "Время эффекта, сек", "effect_sec", "float", 120)
+        self.label(obs, "«Менять каждые» - как часто карточка сменяется на следующую. «Время эффекта» - сколько длится сам "
+                   "переход: чем меньше, тем быстрее.", 12, False, C["muted"], wraplength=640, justify="left").pack(
+            anchor="w", padx=22, pady=(0, 6))
+        self.b_slider(obs, "Прозрачность всей карточки, %", "alpha_all", 10, 100)
+        self.b_slider(obs, "Прозрачность только фона, %", "alpha_bg", 0, 100)
         self.b_field(obs, "Масштаб карточек, %", "scale", "int", 120)
         ctk.CTkFrame(obs, fg_color="transparent", height=10).pack()
         self.fill_bans_list()
