@@ -4801,6 +4801,18 @@ class App:
 
 
 def main():
+    if sys.platform.startswith("win"):
+        # Окно не должно пересчитывать весь интерфейс при переезде на другой монитор (это и давало лаги):
+        # фиксируем масштаб по системе, а Windows сама растянет окно на втором мониторе.
+        try:
+            import ctypes
+            ctk.deactivate_automatic_dpi_awareness()
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
     ctk.set_appearance_mode("dark")
     install_i18n(read_lang())
     root = ctk.CTk()
