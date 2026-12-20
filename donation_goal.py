@@ -1339,7 +1339,7 @@ def wait_for_callback(timeout=180, port=DA_PORT, state=None, state_optional=Fals
 TW_PORT = 47833
 TW_REDIRECT = "http://localhost:%d/callback" % TW_PORT
 TW_SCOPE = "moderator:manage:banned_users"
-TW_APP_ID = ""  # Client ID приложения Twitch (публичный), впишется при сборке или в настройках
+TW_APP_ID = "yyow6ffuffxlg8igducziyddi602n7"  # Client ID публичного приложения Twitch
 LOGIN_RE = re.compile(r"[A-Za-z0-9_]{3,25}")
 TOKEN_RE = re.compile(r"@?\w+", re.UNICODE)
 RETURN_SHOW_SECONDS = 8
