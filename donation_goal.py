@@ -1345,7 +1345,12 @@ TW_PORT = 47833
 TW_REDIRECT = "http://localhost:%d/callback" % TW_PORT
 TW_SCOPE = "moderator:manage:banned_users"
 TW_CHAT_SCOPE = "moderator:read:chatters"
-TW_SCOPES = [TW_SCOPE, TW_CHAT_SCOPE]
+PROTECT_GROUPS = [  # ключ настройки, подпись, адрес Twitch, нужное право
+    ("mods", "Модераторов", "moderation/moderators", "moderation:read"),
+    ("vips", "VIP", "channels/vips", "channel:read:vips"),
+    ("subs", "Подписчиков", "subscriptions", "channel:read:subscriptions"),
+]
+TW_SCOPES = [TW_SCOPE, TW_CHAT_SCOPE] + [g[3] for g in PROTECT_GROUPS]
 TW_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 TW_DEVICE_URL = "https://id.twitch.tv/oauth2/device"
 TW_APP_ID = "yyow6ffuffxlg8igducziyddi602n7"  # Client ID публичного приложения Twitch
@@ -1362,6 +1367,10 @@ BANS_DEFAULTS = {
     "ban_words": "бан",
     "unban_words": "разбан",
     "protected": "",
+    "smart_forms": True,
+    "protect_mods": True,
+    "protect_vips": False,
+    "protect_subs": False,
     "scale": 100,
     "client_id": "",
     "token": "",
@@ -1379,26 +1388,35 @@ def split_words(text):
     return [w.strip().lower() for w in re.split(r"[,;\n]", text or "") if w.strip()]
 
 
-def parse_command(message, ban_words, unban_words):
+# Формы слов, которые понимаем сами: бан, бань, забань, забанить, забаньте, ban; разбан, разбань, разбанить, unban.
+BAN_FORMS = re.compile(r"(?:за|по)?бан(?:ь|ить|ьте|ьте-ка|ь-ка)?|ban|отстран(?:и|ить|ите)")
+UNBAN_FORMS = re.compile(r"раз(?:бан(?:ь|ить|ьте|ь-ка)?|блокируй|блокировать)|unban")
+CYR_RE = re.compile(r"[А-Яа-яЁё\-]+")
+
+
+def parse_command(message, ban_words, unban_words, smart=True):
     """Ищет в сообщении команду и ник. Возвращает None (команды нет), {"cmd","nick"} или {"error"}."""
     tokens = [m.group(0) for m in TOKEN_RE.finditer(message or "")]
     for index, token in enumerate(tokens):
-        word = token.lstrip("@").lower()
+        word = token.lstrip("@").lower().replace("ё", "е")
         if token.startswith("@"):
             continue
-        if word in unban_words:
+        if word in unban_words or (smart and UNBAN_FORMS.fullmatch(word)):
             cmd = "unban"
-        elif word in ban_words:
+        elif word in ban_words or (smart and BAN_FORMS.fullmatch(word)):
             cmd = "ban"
         else:
             continue
         rest = tokens[index + 1:]
         mentions = {t[1:].lower() for t in tokens if t.startswith("@") and LOGIN_RE.fullmatch(t[1:])}
         direct = None
-        if rest:
-            first = rest[0].lstrip("@")
+        for follow in rest[:3]:  # «забаньте уже vasya»: пропускаем русские слова-связки
+            first = follow.lstrip("@")
             if LOGIN_RE.fullmatch(first):
                 direct = first
+                break
+            if not CYR_RE.fullmatch(first):
+                break
         candidates = set(mentions)
         if direct:
             candidates.add(direct.lower())
@@ -1498,6 +1516,7 @@ class BansManager:
     def logout(self):
         self.d.update({"token": "", "refresh_token": "", "scopes": "", "user_id": "", "login": "", "expires_at": 0})
         self.chat_cache = (0, [], "")
+        self.__dict__["group_cache"] = {}
         self.store.save()
 
     def device_login(self, on_code):
@@ -1564,12 +1583,60 @@ class BansManager:
                 return entry
         return None
 
-    def decide(self, event):
+    def group_members(self, key, force=False):
+        """Ники модераторов / VIP / подписчиков (кэш 5 минут). None - узнать не удалось."""
+        cache = self.__dict__.setdefault("group_cache", {})
+        stamp, names = cache.get(key, (0, None))
+        if names is not None and not force and self.now() - stamp < 300:
+            return names
+        group = next(g for g in PROTECT_GROUPS if g[0] == key)
+        d = self.d
+        if not self.ready() or group[3] not in d["scopes"].split():
+            return None
+        names, cursor = set(), ""
+        for _ in range(20):
+            query = {"broadcaster_id": d["user_id"], "first": 100}
+            if cursor:
+                query["after"] = cursor
+            try:
+                status, body = self.http("https://api.twitch.tv/helix/%s?%s" % (group[2], urllib.parse.urlencode(query)),
+                                         headers=self.headers())
+            except ConnectionError:
+                return None
+            if status != 200 or not isinstance(body, dict):
+                return None
+            names |= {(u.get("user_login") or "").lower() for u in body.get("data", [])}
+            cursor = (body.get("pagination") or {}).get("cursor", "")
+            if not cursor:
+                break
+        names.discard("")
+        cache[key] = (self.now(), names)
+        return names
+
+    def group_block(self, nick, fetch=True):
+        """Причина, по которой ник трогать нельзя из-за включённых групп, иначе None."""
+        d = self.d
+        for key, title, _url, _scope in PROTECT_GROUPS:
+            if not d.get("protect_" + key):
+                continue
+            cache = self.__dict__.setdefault("group_cache", {})
+            names = self.group_members(key) if fetch else (cache.get(key) or (0, None))[1]
+            if names is None:
+                if d["dry_run"] or not fetch:
+                    continue
+                return "не удалось проверить, входит ли %s в группу «%s» (нажмите «Войти через Twitch» ещё раз)" % (
+                    nick, title.lower())
+            if nick.lower() in names:
+                return "%s в списке защищённых (%s)" % (nick, title if title == "VIP" else title.lower())
+        return None
+
+    def decide(self, event, fetch=True):
         """None - обычный донат. Иначе словарь с action: ban / unban / skip."""
         d = self.d
         if not d["enabled"]:
             return None
-        parsed = parse_command(event.get("message", ""), split_words(d["ban_words"]), split_words(d["unban_words"]))
+        parsed = parse_command(event.get("message", ""), split_words(d["ban_words"]), split_words(d["unban_words"]),
+                               d.get("smart_forms", True))
         if parsed is None:
             return None
         amount = float(event.get("amount") or 0)
@@ -1585,6 +1652,9 @@ class BansManager:
                 return dict(base, action="skip", reason="%s защищён от отстранения" % nick)
             if self.find_active(nick):
                 return dict(base, action="skip", reason="%s уже отстранён" % nick)
+            blocked = self.group_block(nick, fetch)
+            if blocked:
+                return dict(base, action="skip", reason=blocked)
             rate = max(1, float(d["rub_per_minute"]))
             minutes = int(amount // rate)
             if minutes < 1:
@@ -3451,7 +3521,7 @@ class App:
         event = {"message": self.test_message.get(), "amount": amount, "name": "Проверка"}
         was = self.bans.d["enabled"]
         self.bans.d["enabled"] = True
-        action = self.bans.decide(event)
+        action = self.bans.decide(event, fetch=False)
         self.bans.d["enabled"] = was
         if action is None:
             self.log("Проверка: это обычный донат, команды в нём нет.")
@@ -3672,11 +3742,15 @@ class App:
         self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120)
         self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120)
         self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
-        self.b_field(rules, "Слова «бан»", "ban_words", "text", 240)
-        self.b_field(rules, "Слова «разбан»", "unban_words", "text", 240)
+        self.b_field(rules, "Свои слова «бан»", "ban_words", "text", 240)
+        self.b_field(rules, "Свои слова «разбан»", "unban_words", "text", 240)
         self.protected_row(rules)
+        for key, title, _url, _scope in PROTECT_GROUPS:
+            self.b_switch(rules, "Не отстранять " + (title if title == "VIP" else title.lower()), "protect_" + key)
+        self.b_switch(rules, "Понимать формы слов: забань, забанить, разбань, ban, unban", "smart_forms")
         self.label(rules, "Слова и ники пишите через запятую. Донат вида «бан ник» отстраняет, «разбан ник» "
-                   "возвращает (стоит в N раз дороже суммы, которой отстранили).", 12, False, C["muted"],
+                   "возвращает (стоит в N раз дороже суммы, которой отстранили). Группы (модераторы, VIP, "
+                   "подписчики) Twitch сообщает сам; если входили раньше, войдите ещё раз, чтобы дать доступ.", 12, False, C["muted"],
                    justify="left", wraplength=520).pack(anchor="w", padx=22, pady=(4, 16))
 
         check = self.section(page, 2, 0, "Проверить сообщение", span=2, hint=
