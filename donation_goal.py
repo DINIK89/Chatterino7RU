@@ -2378,7 +2378,11 @@ class App:
             self.view_built = True
             self.build_view()
             self.refresh_scene()
-        self.pages[name].tkraise()
+        for key, page in self.pages.items():
+            if key == name:
+                page.grid()
+            else:
+                page.grid_remove()
         self.header.configure(text=titles[name])
         for key, button in self.nav.items():
             active = key == name
@@ -3501,7 +3505,8 @@ class App:
 
     def protected_row(self, parent):
         field, row = self.b_field(parent, "Нельзя отстранять", "protected", "text", 240)
-        self.button(row, "Из чата", lambda: self.show_nicks(field, True), "soft", 90).pack(side="left", padx=(8, 0))
+        self.button(parent, "Выбрать из чата", lambda: self.show_nicks(field, True), "soft", 170).pack(
+            anchor="w", padx=22, pady=(2, 4))
         field.bind("<KeyRelease>", lambda e: self.show_nicks(field, False) if e.keysym not in (
             "Return", "Escape", "Tab") else self.close_nicks(), add="+")
         field.bind("<Escape>", lambda e: self.close_nicks(), add="+")
@@ -3661,9 +3666,9 @@ class App:
         self.button(redirect_row, "Копировать Redirect URL", lambda: self.copy_text(TW_REDIRECT), "soft", 220).pack(
             side="left")
 
-        rules = self.section(page, 1, 0, "Правила")
+        rules = self.section(page, 1, 0, "Правила", span=2)
         self.b_switch(rules, "Отстранения включены", "enabled")
-        self.b_switch(rules, "Тестовый режим: в Twitch ничего не отправляется", "dry_run")
+        self.b_switch(rules, "Тестовый режим (без отправки в Twitch)", "dry_run")
         self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120)
         self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120)
         self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
@@ -3672,9 +3677,9 @@ class App:
         self.protected_row(rules)
         self.label(rules, "Слова и ники пишите через запятую. Донат вида «бан ник» отстраняет, «разбан ник» "
                    "возвращает (стоит в N раз дороже суммы, которой отстранили).", 12, False, C["muted"],
-                   justify="left", wraplength=420).pack(anchor="w", padx=22, pady=(4, 16))
+                   justify="left", wraplength=520).pack(anchor="w", padx=22, pady=(4, 16))
 
-        check = self.section(page, 1, 1, "Проверить сообщение",
+        check = self.section(page, 2, 0, "Проверить сообщение", span=2, hint=
                              "Покажет в журнале, что бы произошло, ничего не отправляя.")
         row = self.v_row(check, "Текст доната")
         self.test_message = self.entry(row, 260, value="бан vasya, за дело")
@@ -3684,11 +3689,11 @@ class App:
         self.test_amount.pack(side="left")
         self.button(check, "Проверить", self.test_bans, "soft", 140).pack(anchor="w", padx=22, pady=(8, 16))
 
-        active = self.section(page, 2, 0, "Сейчас отстранены", span=2)
+        active = self.section(page, 3, 0, "Сейчас отстранены", span=2)
         self.bans_list = ctk.CTkFrame(active, fg_color="transparent")
         self.bans_list.pack(fill="x", padx=22, pady=(0, 16))
 
-        obs = self.section(page, 3, 0, "Карточка в OBS", span=2)
+        obs = self.section(page, 4, 0, "Карточка в OBS", span=2)
         self.label(obs, "Источники → «+» → Браузер → «Локальный файл» и путь (размер источника, например, "
                    "700 × 600):", 12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
         path = os.path.join(OVERLAY_DIR, "bans.html")
