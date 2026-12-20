@@ -1591,6 +1591,16 @@ class BansManager:
 
     # ----- решение по донату -----
 
+    def demo_card(self, nick, seconds=30):
+        """Тестовая карточка для OBS: не трогает Twitch и правила, живёт несколько секунд."""
+        start = self.now()
+        with self.lock:
+            self.d["active"].append({
+                "id": "t%d" % int(start * 1000), "nick": nick.lower(), "name": nick, "user_id": "",
+                "avatar": "", "start": start, "end": start + seconds, "minutes": max(1, seconds // 60),
+                "paid": 0, "donor": "тест", "ret": 0})
+            self.store.save()
+
     def find_immunity(self, nick):
         nick = nick.lower()
         for entry in self.d["immunity"]:
@@ -1891,6 +1901,29 @@ class BansManager:
 
 
 # ======================= ПРИЛОЖЕНИЕ =======================
+
+class FastScrollFrame(ctk.CTkScrollableFrame):
+    """Прокручиваемая область с нормальным шагом колёсика (в Windows у customtkinter это ~20 пикселей за щелчок)."""
+    STEP = 110  # пикселей за один щелчок
+
+    def _mouse_wheel_all(self, event):
+        if not self._check_if_valid_scroll(event.widget):
+            return
+        canvas = self._parent_canvas
+        if sys.platform.startswith("win"):
+            notches = event.delta / 120.0
+        elif sys.platform == "darwin":
+            notches = event.delta / 4.0
+        else:
+            notches = 1.0 if getattr(event, "num", 0) == 4 else -1.0
+        if self._shift_pressed or canvas.yview() == (0.0, 1.0):
+            return
+        step = float(canvas.cget("yscrollincrement") or 1)
+        units = int(round(-notches * self.STEP / step))
+        if units:
+            canvas.yview("scroll", units, "units")
+
+
 
 C = {
     "bg": "#0d0c10",
@@ -2490,7 +2523,7 @@ class App:
         self.pages[name] = page
         if not scroll:
             return page
-        inner = ctk.CTkScrollableFrame(page, fg_color="transparent", corner_radius=0,
+        inner = FastScrollFrame(page, fg_color="transparent", corner_radius=0,
                                        scrollbar_button_color=C["line"],
                                        scrollbar_button_hover_color=C["muted"])
         inner.grid(row=0, column=0, sticky="nsew")
@@ -2556,7 +2589,7 @@ class App:
         tiers_card = self.card(page)
         tiers_card.grid(row=2, column=0, sticky="nsew", padx=(0, 7))
         self.label(tiers_card, "Ступени", 14, True).pack(anchor="w", padx=24, pady=(18, 6))
-        self.home_tiers = ctk.CTkScrollableFrame(tiers_card, fg_color="transparent", height=150)
+        self.home_tiers = FastScrollFrame(tiers_card, fg_color="transparent", height=150)
         self.home_tiers.pack(fill="both", expand=True, padx=10, pady=(0, 12))
 
         log_card = self.card(page)
@@ -2591,7 +2624,7 @@ class App:
         list_card.grid(row=1, column=0, sticky="nsew", pady=(0, 14))
         self.label(list_card, "Ступени цели (нажмите на строку, чтобы изменить)", 14, True).pack(
             anchor="w", padx=24, pady=(18, 6))
-        self.goal_tiers = ctk.CTkScrollableFrame(list_card, fg_color="transparent")
+        self.goal_tiers = FastScrollFrame(list_card, fg_color="transparent")
         self.goal_tiers.pack(fill="both", expand=True, padx=10, pady=(0, 12))
 
         form = self.card(page)
@@ -3029,7 +3062,7 @@ class App:
         slider.pack(side="left", padx=12)
         self.button(test, "Реальные данные", real, "soft", 170).pack(side="left")
 
-        scroll = ctk.CTkScrollableFrame(page, fg_color="transparent", corner_radius=0,
+        scroll = FastScrollFrame(page, fg_color="transparent", corner_radius=0,
                                         scrollbar_button_color=C["line"], scrollbar_button_hover_color=C["muted"])
         scroll.grid(row=1, column=0, sticky="nsew")
         scroll.grid_columnconfigure(0, weight=1, uniform="cols")
@@ -3583,15 +3616,31 @@ class App:
         self.bans.d["enabled"] = True
         action = self.bans.decide(event, fetch=False)
         self.bans.d["enabled"] = was
+        good = True
         if action is None:
-            self.log("Проверка: это обычный донат, команды в нём нет.")
+            text, good = "Это обычный донат, команды в нём нет.", False
         elif action["action"] == "skip":
-            self.log("Проверка: не сработает - %s." % action["reason"])
+            text, good = "Не сработает: %s." % action["reason"], False
         elif action["action"] == "ban":
-            self.log("Проверка: отстранит %s на %d мин%s." % (action["nick"], action["minutes"],
-                                                             " (ограничено максимумом)" if action["capped"] else ""))
+            text = "Отстранит %s на %d мин%s." % (action["nick"], action["minutes"],
+                                                 " (ограничено максимумом)" if action["capped"] else "")
+        elif action["action"] == "immunity":
+            text = "Даст иммунитет %s на %d мин." % (action["nick"], action["minutes"])
         else:
-            self.log("Проверка: разбанит %s." % action["nick"])
+            text = "Разбанит %s." % action["nick"]
+        self.test_result.configure(text="Проверка: " + text, text_color=C["good"] if good else C["warn"])
+        self.log("Проверка: " + text)
+
+    def show_demo_card(self):
+        parsed = parse_command(self.test_message.get(), split_words(self.bans.d["ban_words"]),
+                               split_words(self.bans.d["unban_words"]), True,
+                               split_words(self.bans.d["immunity_words"]))
+        nick = parsed["nick"] if parsed and "nick" in parsed else "vasya"
+        self.bans.demo_card(nick)
+        self.refresh_bans()
+        self.test_result.configure(text="Тестовая карточка для %s показана в OBS на 30 секунд. Если её там нет, "
+                                        "проверьте путь к bans.html в OBS (ниже) и размер источника." % nick,
+                                   text_color=C["good"])
 
     def b_save(self, key, value):
         self.bans.d[key] = value
@@ -3821,7 +3870,7 @@ class App:
         card = ctk.CTkFrame(parent, fg_color=C["card2"], corner_radius=12)
         card.grid(row=0, column=index, sticky="nsew", padx=6)
         self.label(card, title, 15, True).pack(anchor="w", padx=14, pady=(12, 6))
-        holder = ctk.CTkScrollableFrame(card, fg_color="transparent", corner_radius=0,
+        holder = FastScrollFrame(card, fg_color="transparent", corner_radius=0,
                                         scrollbar_button_color=C["line"], scrollbar_button_hover_color=C["muted"])
         holder.pack(fill="both", expand=True, padx=4)
 
@@ -3921,14 +3970,20 @@ class App:
                    justify="left", wraplength=520).pack(anchor="w", padx=22, pady=(4, 16))
 
         check = self.section(page, 2, 0, "Проверить сообщение", span=2, hint=
-                             "Покажет в журнале, что бы произошло, ничего не отправляя.")
+                             "«Проверить» пишет, что бы произошло, и ничего не отправляет. «Показать карточку в OBS» выводит "
+                                  "тестовую карточку на 30 секунд, чтобы увидеть её в OBS.")
         row = self.v_row(check, "Текст доната")
         self.test_message = self.entry(row, 260, value="бан vasya, за дело")
         self.test_message.pack(side="left")
         row = self.v_row(check, "Сумма")
         self.test_amount = self.entry(row, 120, value="500")
         self.test_amount.pack(side="left")
-        self.button(check, "Проверить", self.test_bans, "soft", 140).pack(anchor="w", padx=22, pady=(8, 16))
+        buttons = ctk.CTkFrame(check, fg_color="transparent")
+        buttons.pack(anchor="w", padx=22, pady=(8, 4))
+        self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
+        self.button(buttons, "Показать карточку в OBS", self.show_demo_card, "primary", 240).pack(side="left", padx=10)
+        self.test_result = self.label(check, "", 13, False, C["muted"], wraplength=640, justify="left")
+        self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
 
         imm = self.section(page, 3, 0, "Иммунитет за донат", span=2,
                            hint="Донат «иммунитет ник» на нужную сумму защищает ник от отстранений на время. "
