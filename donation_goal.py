@@ -122,6 +122,10 @@ class Store:
             self.data = {}
         merge_defaults(self.data, DEFAULT_DATA)
         merge_defaults(self.data["bans"], BANS_DEFAULTS)
+        if self.data["bans"]["ban_words"].strip().lower() == "бан":
+            self.data["bans"]["ban_words"] = BAN_WORDS_DEFAULT
+        if self.data["bans"]["unban_words"].strip().lower() == "разбан":
+            self.data["bans"]["unban_words"] = UNBAN_WORDS_DEFAULT
         view = self.data["settings"]["view"]
         if view.get("show_next") is False:
             view.setdefault("next_pos", "hidden")
@@ -1357,6 +1361,9 @@ TW_APP_ID = "yyow6ffuffxlg8igducziyddi602n7"  # Client ID публичного �
 LOGIN_RE = re.compile(r"[A-Za-z0-9_]{3,25}")
 TOKEN_RE = re.compile(r"@?\w+", re.UNICODE)
 RETURN_SHOW_SECONDS = 8
+BAN_WORDS_DEFAULT = "бан, бань, банить, забань, забанить, забаньте, отстрани, отстранить, ban"
+UNBAN_WORDS_DEFAULT = "разбан, разбань, разбанить, разбаньте, разблокируй, unban"
+IMMUNITY_WORDS_DEFAULT = "иммунитет, имунитет, защита, immunity"
 
 BANS_DEFAULTS = {
     "enabled": False,
@@ -1364,8 +1371,14 @@ BANS_DEFAULTS = {
     "rub_per_minute": 100,
     "max_minutes": 60,
     "unban_factor": 2,
-    "ban_words": "бан",
-    "unban_words": "разбан",
+    "ban_words": BAN_WORDS_DEFAULT,
+    "unban_words": UNBAN_WORDS_DEFAULT,
+    "immunity_words": IMMUNITY_WORDS_DEFAULT,
+    "immunity_enabled": True,
+    "immunity_rub": 500,
+    "immunity_minutes": 60,
+    "immunity_max": 240,
+    "immunity": [],
     "protected": "",
     "smart_forms": True,
     "protect_mods": True,
@@ -1394,7 +1407,7 @@ UNBAN_FORMS = re.compile(r"раз(?:бан(?:ь|ить|ьте|ь-ка)?|блок
 CYR_RE = re.compile(r"[А-Яа-яЁё\-]+")
 
 
-def parse_command(message, ban_words, unban_words, smart=True):
+def parse_command(message, ban_words, unban_words, smart=True, immunity_words=()):
     """Ищет в сообщении команду и ник. Возвращает None (команды нет), {"cmd","nick"} или {"error"}."""
     tokens = [m.group(0) for m in TOKEN_RE.finditer(message or "")]
     for index, token in enumerate(tokens):
@@ -1403,6 +1416,8 @@ def parse_command(message, ban_words, unban_words, smart=True):
             continue
         if word in unban_words or (smart and UNBAN_FORMS.fullmatch(word)):
             cmd = "unban"
+        elif word in immunity_words:
+            cmd = "immunity"
         elif word in ban_words or (smart and BAN_FORMS.fullmatch(word)):
             cmd = "ban"
         else:
@@ -1576,6 +1591,18 @@ class BansManager:
 
     # ----- решение по донату -----
 
+    def find_immunity(self, nick):
+        nick = nick.lower()
+        for entry in self.d["immunity"]:
+            if entry["nick"] == nick and entry["end"] > self.now():
+                return entry
+        return None
+
+    def remove_immunity(self, entry_id):
+        with self.lock:
+            self.d["immunity"] = [e for e in self.d["immunity"] if e["id"] != entry_id]
+            self.store.save()
+
     def find_active(self, nick):
         nick = nick.lower()
         for entry in self.d["active"]:
@@ -1636,7 +1663,7 @@ class BansManager:
         if not d["enabled"]:
             return None
         parsed = parse_command(event.get("message", ""), split_words(d["ban_words"]), split_words(d["unban_words"]),
-                               d.get("smart_forms", True))
+                               d.get("smart_forms", True), split_words(d["immunity_words"]))
         if parsed is None:
             return None
         amount = float(event.get("amount") or 0)
@@ -1645,6 +1672,15 @@ class BansManager:
             return {"action": "skip", "reason": parsed["error"], "amount": amount, "donor": donor}
         nick, cmd = parsed["nick"], parsed["cmd"]
         base = {"nick": nick, "amount": amount, "donor": donor}
+        if cmd == "immunity":
+            if not d["immunity_enabled"]:
+                return None
+            cost = max(1.0, float(d["immunity_rub"]))
+            periods = int(amount // cost)
+            if periods < 1:
+                return dict(base, action="skip", reason="мало: на иммунитет нужно минимум %s" % fmt(cost))
+            minutes = min(periods * int(d["immunity_minutes"]), int(d["immunity_max"]))
+            return dict(base, action="immunity", minutes=max(1, minutes))
         if cmd == "ban":
             protected = set(split_words(d["protected"])) | {d["login"].lower()}
             protected.discard("")
@@ -1652,6 +1688,10 @@ class BansManager:
                 return dict(base, action="skip", reason="%s защищён от отстранения" % nick)
             if self.find_active(nick):
                 return dict(base, action="skip", reason="%s уже отстранён" % nick)
+            shield = self.find_immunity(nick)
+            if shield:
+                return dict(base, action="skip", reason="у %s иммунитет до %s" % (
+                    nick, time.strftime("%H:%M", time.localtime(shield["end"]))))
             blocked = self.group_block(nick, fetch)
             if blocked:
                 return dict(base, action="skip", reason=blocked)
@@ -1746,6 +1786,21 @@ class BansManager:
         if action["action"] == "skip":
             return "Отстранения: донат %s от %s не сработал - %s." % (fmt(action["amount"]), action["donor"],
                                                                       action["reason"])
+        if action["action"] == "immunity":
+            with self.lock:
+                entry = self.find_immunity(nick)
+                now = self.now()
+                if entry:
+                    entry["end"] += action["minutes"] * 60
+                    entry["paid"] = round(entry["paid"] + action["amount"], 2)
+                else:
+                    self.d["immunity"].append({"id": "i" + secrets.token_hex(4), "nick": nick.lower(), "name": nick,
+                                               "end": now + action["minutes"] * 60, "paid": action["amount"],
+                                               "donor": action["donor"]})
+                    entry = self.d["immunity"][-1]
+                self.store.save()
+            return "ИММУНИТЕТ: %s под защитой до %s (донат %s от %s)." % (
+                nick, time.strftime("%H:%M", time.localtime(entry["end"])), fmt(action["amount"]), action["donor"])
         if action["action"] == "ban":
             minutes = action["minutes"]
             info = {"id": "", "login": nick.lower(), "display_name": nick, "profile_image_url": ""}
@@ -1814,6 +1869,10 @@ class BansManager:
                     entry["ret"] = entry["end"]
                     d["recent"].append(entry)
                     changed = True
+            left = [e for e in d["immunity"] if e["end"] > now]
+            if len(left) != len(d["immunity"]):
+                d["immunity"] = left
+                changed = True
             keep = [e for e in d["recent"] if now - e["ret"] < RETURN_SHOW_SECONDS + 2]
             if len(keep) != len(d["recent"]):
                 d["recent"] = keep
@@ -3047,10 +3106,10 @@ class App:
         path = os.path.join(OVERLAY_DIR, "goal.html")
         row = ctk.CTkFrame(obs, fg_color="transparent")
         row.pack(fill="x", padx=22, pady=(0, 6))
-        field = self.entry(row, 560, value=path)
+        self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="right", padx=(14, 0))
+        field = self.entry(row, 200, value=path)
         field.configure(state="readonly")
-        field.pack(side="left")
-        self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="left", padx=14)
+        field.pack(side="left", fill="x", expand=True)
         self.obs_size = self.label(obs, "", 13, True)
         self.obs_size.pack(anchor="w", padx=22, pady=(6, 18))
 
@@ -3474,6 +3533,7 @@ class App:
         write_bans_state(self.bans.overlay_state(self.bans_style()))
         if self.bans_built:
             self.fill_bans_list()
+            self.fill_immunity_list()
             self.tw_status.configure(text=self.bans.status_text(),
                                      text_color=status_color(self.bans.status_text()))
 
@@ -3696,6 +3756,112 @@ class App:
         else:
             self.close_nicks()
 
+    def fill_immunity_list(self):
+        for child in self.imm_list.winfo_children():
+            child.destroy()
+        items = [e for e in self.bans.d["immunity"] if e["end"] > time.time()]
+        if not items:
+            self.label(self.imm_list, "Сейчас ни у кого нет иммунитета.", 13, False, C["muted"]).pack(anchor="w")
+            return
+        for entry in items:
+            row = ctk.CTkFrame(self.imm_list, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            self.label(row, "%s   ·   до %s   ·   заплатил %s (%s)" % (
+                entry["name"], time.strftime("%H:%M", time.localtime(entry["end"])), fmt(entry["paid"]),
+                entry["donor"]), 13).pack(side="left")
+            self.button(row, "Снять", lambda i=entry["id"]: (self.bans.remove_immunity(i), self.refresh_bans()),
+                        "danger", 90).pack(side="right")
+
+    # ----- окно со списками слов -----
+
+    WORD_LISTS = [("ban_words", "Бан", BAN_WORDS_DEFAULT), ("unban_words", "Разбан", UNBAN_WORDS_DEFAULT),
+                  ("immunity_words", "Иммунитет", IMMUNITY_WORDS_DEFAULT)]
+
+    def words_caption(self):
+        d = self.bans.d
+        return "Список слов:  бан %d  /  разбан %d  /  иммунитет %d" % tuple(
+            len(split_words(d[k])) for k, _t, _x in self.WORD_LISTS)
+
+    def open_words_window(self):
+        top = getattr(self, "words_top", None)
+        if top is not None:
+            try:
+                top.lift()
+                top.focus_force()
+                return
+            except tk.TclError:
+                pass
+        top = ctk.CTkToplevel(self.root)
+        self.words_top = top
+        top.title("Слова команд")
+        top.configure(fg_color=C["card"])
+        top.geometry("820x560")
+        top.minsize(700, 420)
+        top.transient(self.root)
+        self.label(top, "Слова команд в сообщении доната", 17, True).pack(anchor="w", padx=24, pady=(20, 2))
+        self.label(top, "Команда срабатывает, если слово стоит целиком, а после него идёт ник: «забань vasya». "
+                   "Регистр не важен.", 12, False, C["muted"], wraplength=760, justify="left").pack(
+            anchor="w", padx=24, pady=(0, 10))
+        columns = ctk.CTkFrame(top, fg_color="transparent")
+        columns.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        for index in range(3):
+            columns.grid_columnconfigure(index, weight=1, uniform="w")
+        columns.grid_rowconfigure(0, weight=1)
+        for index, (key, title, default) in enumerate(self.WORD_LISTS):
+            self.words_column(columns, index, key, title, default)
+
+        def closed():
+            self.words_top = None
+            top.destroy()
+
+        top.protocol("WM_DELETE_WINDOW", closed)
+        top.after(200, lambda: (top.lift(), top.focus_force()))
+
+    def words_column(self, parent, index, key, title, default):
+        card = ctk.CTkFrame(parent, fg_color=C["card2"], corner_radius=12)
+        card.grid(row=0, column=index, sticky="nsew", padx=6)
+        self.label(card, title, 15, True).pack(anchor="w", padx=14, pady=(12, 6))
+        holder = ctk.CTkScrollableFrame(card, fg_color="transparent", corner_radius=0,
+                                        scrollbar_button_color=C["line"], scrollbar_button_hover_color=C["muted"])
+        holder.pack(fill="both", expand=True, padx=4)
+
+        def words():
+            return split_words(self.bans.d[key])
+
+        def save(items):
+            self.b_save(key, ", ".join(items))
+            self.words_button.configure(text=self.words_caption())
+            draw()
+
+        def remove(word):
+            save([w for w in words() if w != word])
+
+        def draw():
+            for child in holder.winfo_children():
+                child.destroy()
+            for word in words():
+                row = ctk.CTkFrame(holder, fg_color="transparent")
+                row.pack(fill="x", pady=1)
+                self.label(row, word, 13).pack(side="left", padx=(8, 0))
+                ctk.CTkButton(row, text="✕", width=28, height=24, fg_color="transparent", hover_color=C["line"],
+                              text_color=C["muted"], font=font(12),
+                              command=lambda w=word: remove(w)).pack(side="right")
+
+        entry = self.entry(card, 150, placeholder="новое слово")
+        entry.pack(fill="x", padx=12, pady=(8, 6))
+
+        def add(event=None):
+            word = entry.get().strip().lower().replace("ё", "е")
+            entry.delete(0, "end")
+            if word and word not in words():
+                save(words() + [word])
+
+        entry.bind("<Return>", add)
+        self.button(card, "Добавить", add, "soft", 120).pack(anchor="w", padx=12, pady=(0, 4))
+        self.button(card, "Вернуть стандартные", lambda: save(split_words(default)), "soft", 190).pack(
+            anchor="w", padx=12, pady=(0, 12))
+        draw()
+
     def fill_bans_list(self):
         for child in self.bans_list.winfo_children():
             child.destroy()
@@ -3742,12 +3908,13 @@ class App:
         self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120)
         self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120)
         self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
-        self.b_field(rules, "Свои слова «бан»", "ban_words", "text", 240)
-        self.b_field(rules, "Свои слова «разбан»", "unban_words", "text", 240)
+        row = self.v_row(rules, "Слова команд")
+        self.words_button = self.button(row, self.words_caption(), self.open_words_window, "soft", 380)
+        self.words_button.pack(side="left")
         self.protected_row(rules)
         for key, title, _url, _scope in PROTECT_GROUPS:
             self.b_switch(rules, "Не отстранять " + (title if title == "VIP" else title.lower()), "protect_" + key)
-        self.b_switch(rules, "Понимать формы слов: забань, забанить, разбань, ban, unban", "smart_forms")
+        self.b_switch(rules, "Понимать и похожие формы слов автоматически (побань, забаньте-ка)", "smart_forms")
         self.label(rules, "Слова и ники пишите через запятую. Донат вида «бан ник» отстраняет, «разбан ник» "
                    "возвращает (стоит в N раз дороже суммы, которой отстранили). Группы (модераторы, VIP, "
                    "подписчики) Twitch сообщает сам; если входили раньше, войдите ещё раз, чтобы дать доступ.", 12, False, C["muted"],
@@ -3763,23 +3930,34 @@ class App:
         self.test_amount.pack(side="left")
         self.button(check, "Проверить", self.test_bans, "soft", 140).pack(anchor="w", padx=22, pady=(8, 16))
 
-        active = self.section(page, 3, 0, "Сейчас отстранены", span=2)
+        imm = self.section(page, 3, 0, "Иммунитет за донат", span=2,
+                           hint="Донат «иммунитет ник» на нужную сумму защищает ник от отстранений на время. "
+                                "Кратная сумма продлевает срок: при цене 500 ₽ донат 1000 ₽ даёт два срока (но не больше максимума).")
+        self.b_switch(imm, "Иммунитет включён", "immunity_enabled")
+        self.b_field(imm, "Цена, ₽", "immunity_rub", "float", 120)
+        self.b_field(imm, "Срок за цену, минут", "immunity_minutes", "int", 120)
+        self.b_field(imm, "Максимум, минут", "immunity_max", "int", 120)
+        self.imm_list = ctk.CTkFrame(imm, fg_color="transparent")
+        self.imm_list.pack(fill="x", padx=22, pady=(8, 16))
+
+        active = self.section(page, 4, 0, "Сейчас отстранены", span=2)
         self.bans_list = ctk.CTkFrame(active, fg_color="transparent")
         self.bans_list.pack(fill="x", padx=22, pady=(0, 16))
 
-        obs = self.section(page, 4, 0, "Карточка в OBS", span=2)
+        obs = self.section(page, 5, 0, "Карточка в OBS", span=2)
         self.label(obs, "Источники → «+» → Браузер → «Локальный файл» и путь (размер источника, например, "
                    "700 × 600):", 12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
         path = os.path.join(OVERLAY_DIR, "bans.html")
         row = ctk.CTkFrame(obs, fg_color="transparent")
         row.pack(fill="x", padx=22, pady=(0, 6))
-        field = self.entry(row, 560, value=path)
+        self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="right", padx=(14, 0))
+        field = self.entry(row, 200, value=path)
         field.configure(state="readonly")
-        field.pack(side="left")
-        self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="left", padx=14)
+        field.pack(side="left", fill="x", expand=True)
         self.b_field(obs, "Масштаб карточек, %", "scale", "int", 120)
         ctk.CTkFrame(obs, fg_color="transparent", height=10).pack()
         self.fill_bans_list()
+        self.fill_immunity_list()
 
     def copy_text(self, text):
         self.root.clipboard_clear()
