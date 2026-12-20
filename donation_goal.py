@@ -960,6 +960,7 @@ def write_overlay_state(snapshot):
 # ======================= ПЛОЩАДКИ =======================
 
 LAST_HTTP_ERROR = [""]
+LAST_HTTP_BODY = [None]
 
 
 def http_request(url, method="GET", headers=None, form=None, timeout=15, raw=None):
@@ -978,6 +979,10 @@ def http_request(url, method="GET", headers=None, form=None, timeout=15, raw=Non
         except Exception:
             detail = ""
         LAST_HTTP_ERROR[0] = "HTTP %s %s" % (error.code, detail)
+        try:
+            LAST_HTTP_BODY[0] = json.loads(detail) if detail.strip().startswith("{") else None
+        except ValueError:
+            LAST_HTTP_BODY[0] = None
         return error.code, None
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise ConnectionError(str(error))
@@ -1339,6 +1344,10 @@ def wait_for_callback(timeout=180, port=DA_PORT, state=None, state_optional=Fals
 TW_PORT = 47833
 TW_REDIRECT = "http://localhost:%d/callback" % TW_PORT
 TW_SCOPE = "moderator:manage:banned_users"
+TW_CHAT_SCOPE = "moderator:read:chatters"
+TW_SCOPES = [TW_SCOPE, TW_CHAT_SCOPE]
+TW_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
+TW_DEVICE_URL = "https://id.twitch.tv/oauth2/device"
 TW_APP_ID = "yyow6ffuffxlg8igducziyddi602n7"  # Client ID публичного приложения Twitch
 LOGIN_RE = re.compile(r"[A-Za-z0-9_]{3,25}")
 TOKEN_RE = re.compile(r"@?\w+", re.UNICODE)
@@ -1356,6 +1365,8 @@ BANS_DEFAULTS = {
     "scale": 100,
     "client_id": "",
     "token": "",
+    "refresh_token": "",
+    "scopes": "",
     "user_id": "",
     "login": "",
     "expires_at": 0,
@@ -1413,7 +1424,7 @@ class TwitchAuth:
             "client_id": self.manager.client_id(),
             "redirect_uri": TW_REDIRECT,
             "response_type": "token",
-            "scope": TW_SCOPE,
+            "scope": " ".join(TW_SCOPES),
             "state": self.state,
             "force_verify": "true",
         })
@@ -1428,12 +1439,15 @@ class TwitchAuth:
 class BansManager:
     """Разбор донатов-команд, учёт активных отстранений и вызовы Twitch API."""
 
-    def __init__(self, store, http=http_request, now=time.time):
+    def __init__(self, store, http=http_request, now=time.time, sleep=time.sleep):
         self.store = store
         self.http = http
         self.now = now
+        self.sleep = sleep
         self.lock = threading.RLock()
         self.exec_lock = threading.Lock()
+        self.refresh_lock = threading.Lock()
+        self.chat_cache = (0, [], "")
         self.auth = TwitchAuth(self)
 
     @property
@@ -1444,11 +1458,74 @@ class BansManager:
         return self.d["client_id"].strip() or TW_APP_ID
 
     def logged_in(self):
-        return bool(self.d["token"]) and self.d["expires_at"] > self.now() + 30
+        d = self.d
+        return bool(d["token"]) and (d["expires_at"] > self.now() + 30 or bool(d["refresh_token"]))
+
+    def ready(self):
+        """Обновляет токен, если он на исходе, и говорит, можно ли звать Twitch."""
+        self.ensure_token()
+        return self.logged_in() and self.d["expires_at"] > self.now() + 5
+
+    def needs_refresh(self):
+        d = self.d
+        return bool(d["refresh_token"]) and d["expires_at"] < self.now() + 900
+
+    def ensure_token(self):
+        """Продлевает токен по refresh token. Возвращает True, если токен свежий."""
+        with self.refresh_lock:
+            d = self.d
+            if not d["refresh_token"]:
+                return bool(d["token"]) and d["expires_at"] > self.now() + 5
+            if d["expires_at"] > self.now() + 300:
+                return True
+            try:
+                status, body = self.http(TW_TOKEN_URL, "POST", form={
+                    "grant_type": "refresh_token", "refresh_token": d["refresh_token"],
+                    "client_id": self.client_id()})
+            except ConnectionError:
+                return False
+            if status == 200 and isinstance(body, dict) and body.get("access_token"):
+                d.update({"token": body["access_token"],
+                          "refresh_token": body.get("refresh_token") or d["refresh_token"],
+                          "expires_at": self.now() + int(body.get("expires_in") or 3600)})
+                self.store.save()
+                return True
+            if status in (400, 401):
+                d.update({"token": "", "refresh_token": "", "expires_at": 0})
+                self.store.save()
+            return False
 
     def logout(self):
-        self.d.update({"token": "", "user_id": "", "login": "", "expires_at": 0})
+        self.d.update({"token": "", "refresh_token": "", "scopes": "", "user_id": "", "login": "", "expires_at": 0})
+        self.chat_cache = (0, [], "")
         self.store.save()
+
+    def device_login(self, on_code):
+        """Вход без возврата на localhost: Twitch показывает страницу с кодом, программа ждёт согласия.
+        Даёт refresh token. None - Twitch не принял такой вход (тогда пробуем обычный)."""
+        status, body = self.http(TW_DEVICE_URL, "POST", form={"client_id": self.client_id(),
+                                                              "scopes": " ".join(TW_SCOPES)})
+        if status != 200 or not isinstance(body, dict) or not body.get("device_code"):
+            return None
+        on_code(body.get("user_code", ""), body.get("verification_uri", ""))
+        interval = max(1, int(body.get("interval") or 5))
+        deadline = self.now() + int(body.get("expires_in") or 300)
+        while self.now() < deadline:
+            self.sleep(interval)
+            status, tok = self.http(TW_TOKEN_URL, "POST", form={
+                "client_id": self.client_id(), "scopes": " ".join(TW_SCOPES),
+                "device_code": body["device_code"],
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+            if status == 200 and isinstance(tok, dict) and tok.get("access_token"):
+                return self.accept_token(tok["access_token"], tok.get("refresh_token", ""))
+            message = str((tok or LAST_HTTP_BODY[0] or {}).get("message", "")).lower() if status != 200 else ""
+            if "pending" in message:
+                continue
+            if "slow" in message:
+                interval += 5
+                continue
+            return False
+        return False
 
     def status_text(self):
         d = self.d
@@ -1458,10 +1535,12 @@ class BansManager:
             return "не подключено - нажмите «Войти через Twitch»"
         if not self.logged_in():
             return "нужно войти заново (токен истёк)"
+        if d["refresh_token"]:
+            return "подключено как %s (токен продлевается сам)" % d["login"]
         until = time.strftime("%H:%M", time.localtime(d["expires_at"]))
-        return "подключено как %s (токен до %s)" % (d["login"], until)
+        return "подключено как %s (токен до %s, войдите ещё раз)" % (d["login"], until)
 
-    def accept_token(self, token):
+    def accept_token(self, token, refresh=""):
         status, body = self.http("https://id.twitch.tv/oauth2/validate", headers={"Authorization": "OAuth " + token})
         if status != 200 or not isinstance(body, dict) or not body.get("user_id"):
             return False
@@ -1469,6 +1548,7 @@ class BansManager:
         if TW_SCOPE not in scopes:
             return False
         self.d.update({"token": token, "user_id": body["user_id"], "login": body.get("login", ""),
+                       "scopes": " ".join(scopes), "refresh_token": refresh or "",
                        "expires_at": self.now() + int(body.get("expires_in") or 0)})
         if not self.d["client_id"].strip() and body.get("client_id"):
             self.d["client_id"] = body["client_id"]
@@ -1522,7 +1602,52 @@ class BansManager:
     # ----- выполнение -----
 
     def headers(self):
+        self.ensure_token()
         return {"Authorization": "Bearer " + self.d["token"], "Client-Id": self.client_id()}
+
+    def chatters_info(self, force=False):
+        """Кто сейчас в чате: (список ников, пояснение, если списка нет). Кэш на 20 секунд."""
+        stamp, cached, note = self.chat_cache
+        if not force and self.now() - stamp < 20 and (cached or note):
+            return cached, note
+        d = self.d
+        if not self.ready():
+            return [], "Подключите Twitch, чтобы видеть зрителей в чате."
+        if TW_CHAT_SCOPE not in d["scopes"].split():
+            result = ([], "Нажмите «Войти через Twitch» ещё раз: нужен доступ к списку зрителей.")
+            self.chat_cache = (self.now(), result[0], result[1])
+            return result
+        names, cursor = [], ""
+        for _ in range(10):
+            query = {"broadcaster_id": d["user_id"], "moderator_id": d["user_id"], "first": 1000}
+            if cursor:
+                query["after"] = cursor
+            try:
+                status, body = self.http("https://api.twitch.tv/helix/chat/chatters?" + urllib.parse.urlencode(query),
+                                         headers=self.headers())
+            except ConnectionError:
+                return [], "Нет связи с Twitch."
+            if status != 200 or not isinstance(body, dict):
+                return [], "Twitch не дал список зрителей (%s)." % (LAST_HTTP_ERROR[0] or status)
+            names += [c.get("user_login", "").lower() for c in body.get("data", []) if c.get("user_login")]
+            cursor = (body.get("pagination") or {}).get("cursor", "")
+            if not cursor:
+                break
+        names = sorted(set(names))
+        note = "" if names else "В чате пока никого нет."
+        self.chat_cache = (self.now(), names, note)
+        return names, note
+
+    def suggestions(self, chatters, typed=""):
+        """Кого можно предложить: не защищённых, не отстранённых сейчас и не самого стримера."""
+        d = self.d
+        typed = typed.strip().lstrip("@").lower()
+        skip = set(split_words(d["protected"])) | {d["login"].lower()}
+        skip |= {e["nick"] for e in d["active"] if e["end"] > self.now()}
+        skip.discard(typed)
+        names = [n for n in chatters if n not in skip and typed in n]
+        names.sort(key=lambda n: (not n.startswith(typed), n))
+        return names
 
     def get_user(self, login):
         status, body = self.http("https://api.twitch.tv/helix/users?" + urllib.parse.urlencode({"login": login}),
@@ -1555,7 +1680,7 @@ class BansManager:
             minutes = action["minutes"]
             info = {"id": "", "login": nick.lower(), "display_name": nick, "profile_image_url": ""}
             if not dry:
-                if not self.logged_in():
+                if not self.ready():
                     return "Отстранения: не подключён Twitch, %s не отстранён (донат %s)." % (nick, fmt(action["amount"]))
                 try:
                     found = self.get_user(nick)
@@ -1592,7 +1717,7 @@ class BansManager:
         if not entry:
             return "Отстранения: такого отстранения уже нет."
         if not d["dry_run"] and entry["user_id"]:
-            if not self.logged_in():
+            if not self.ready():
                 return "Отстранения: не подключён Twitch, разбан %s не выполнен." % entry["name"]
             try:
                 status, _ = self.twitch_unban(entry["user_id"])
@@ -3048,6 +3173,9 @@ class App:
                     self.log(item[1])
                 elif kind == "bans":
                     self.refresh_bans()
+                elif kind == "nicks":
+                    if getattr(self, "nick_popup", None) is not None or item[2]:
+                        self.draw_nicks(item[1], item[2])
         except queue.Empty:
             pass
         self.root.after(300, self.process_queue)
@@ -3262,6 +3390,10 @@ class App:
     def bans_tick(self):
         if self.bans.tick():
             self.refresh_bans()
+        if self.bans.needs_refresh() and time.time() > getattr(self, "tw_next_try", 0):
+            self.tw_next_try = time.time() + 60
+            threading.Thread(target=lambda: (self.bans.ensure_token(), self.queue.put(("bans",))),
+                             daemon=True).start()
         self.root.after(1000, self.bans_tick)
 
     def refresh_bans(self):
@@ -3278,7 +3410,23 @@ class App:
         threading.Thread(target=self._tw_login_thread, daemon=True).start()
 
     def _tw_login_thread(self):
-        self._login_thread(self.bans.auth, "Twitch", TW_PORT)
+        def show(code, uri):
+            self.queue.put(("log", "Открываю браузер: убедитесь, что код %s совпадает, и нажмите «Разрешить»." % code))
+            webbrowser.open(uri)
+
+        try:
+            result = self.bans.device_login(show)
+        except ConnectionError as problem:
+            self.queue.put(("log", "Нет связи с Twitch: %s" % problem))
+            return
+        if result is None:
+            self._login_thread(self.bans.auth, "Twitch", TW_PORT)
+        elif result:
+            self.queue.put(("log", "Twitch подключён, токен будет продлеваться сам."))
+            self.wake.set()
+        else:
+            self.queue.put(("log", "Twitch не принял вход или время вышло. Ответ сайта: %s" % (
+                LAST_HTTP_ERROR[0] or "нет ответа")))
         self.queue.put(("bans",))
 
     def tw_logout(self):
@@ -3347,6 +3495,131 @@ class App:
 
         field.bind("<Return>", commit)
         field.bind("<FocusOut>", commit)
+        return field, row
+
+    # ----- ники из чата: подсказки при вводе и список «Из чата» -----
+
+    def protected_row(self, parent):
+        field, row = self.b_field(parent, "Нельзя отстранять", "protected", "text", 240)
+        self.button(row, "Из чата", lambda: self.show_nicks(field, True), "soft", 90).pack(side="left", padx=(8, 0))
+        field.bind("<KeyRelease>", lambda e: self.show_nicks(field, False) if e.keysym not in (
+            "Return", "Escape", "Tab") else self.close_nicks(), add="+")
+        field.bind("<Escape>", lambda e: self.close_nicks(), add="+")
+        self.nicks_fetching = False
+
+    def close_nicks(self):
+        popup = getattr(self, "nick_popup", None)
+        if popup is not None:
+            try:
+                popup.destroy()
+            except tk.TclError:
+                pass
+        self.nick_popup = None
+
+    def show_nicks(self, field, full):
+        text = field.get()
+        typed = text.rsplit(",", 1)[-1].strip()
+        if not full and len(typed.lstrip("@")) < 1:
+            self.close_nicks()
+            return
+        names, note = self.bans.chat_cache[1], self.bans.chat_cache[2]
+        stale = full or time.time() - self.bans.chat_cache[0] > 20
+        if stale and not self.nicks_fetching:
+            self.nicks_fetching = True
+
+            def work():
+                try:
+                    self.bans.chatters_info(force=True)
+                finally:
+                    self.nicks_fetching = False
+                    self.queue.put(("nicks", field, full))
+
+            threading.Thread(target=work, daemon=True).start()
+        self.draw_nicks(field, full, names, note)
+
+    def draw_nicks(self, field, full, names=None, note=None):
+        if names is None:
+            names, note = self.bans.chat_cache[1], self.bans.chat_cache[2]
+        typed = "" if full else field.get().rsplit(",", 1)[-1].strip()
+        items = self.bans.suggestions(names, typed)[:60 if full else 8]
+        self.close_nicks()
+        if not items and (not full and not typed or (not full and not note)):
+            return
+        popup = tk.Toplevel(self.root)
+        self.nick_popup = popup
+        popup.overrideredirect(True)
+        popup.configure(bg=C["line"])
+        body = tk.Frame(popup, bg=C["card"])
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+        rows = min(max(len(items), 1), 9)
+        if items:
+            frame = tk.Frame(body, bg=C["card"])
+            frame.pack(fill="both", expand=True, padx=(4, 2), pady=4)
+            bar = ctk.CTkScrollbar(frame, orientation="vertical", width=12, fg_color=C["card"],
+                                   button_color=C["line"], button_hover_color=C["muted"])
+            listbox = tk.Listbox(frame, bg=C["card"], fg=C["text"], selectbackground=C["accent2"],
+                                 selectforeground="#ffffff", activestyle="none", relief="flat", bd=0,
+                                 highlightthickness=0, font=("Segoe UI", 11), exportselection=False,
+                                 height=rows, yscrollcommand=bar.set)
+            bar.configure(command=listbox.yview)
+            if len(items) > rows:
+                bar.pack(side="right", fill="y")
+            listbox.pack(side="left", fill="both", expand=True)
+            for name in items:
+                listbox.insert("end", " " + name)
+
+            def pick(event):
+                index = listbox.nearest(event.y)
+                if 0 <= index < len(items):
+                    self.pick_nick(field, items[index], full)
+                return "break"
+
+            def wheel(event):
+                step = -1 if (getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4) else 1
+                listbox.yview_scroll(step * 3, "units")
+                return "break"
+
+            listbox.bind("<ButtonPress-1>", pick)
+            for name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                listbox.bind(name, wheel)
+        else:
+            tk.Label(body, text=note or "Никого не нашлось.", bg=C["card"], fg=C["muted"], font=("Segoe UI", 10),
+                     wraplength=250, justify="left").pack(padx=10, pady=8)
+        x = field.winfo_rootx()
+        y = field.winfo_rooty() + field.winfo_height() + 2
+        popup.update_idletasks()
+        height = popup.winfo_reqheight()
+        y = min(y, max(0, self.root.winfo_screenheight() - height - 50))
+        popup.geometry("%dx%d+%d+%d" % (max(260, field.winfo_width()), height, x, y))
+        if not getattr(self, "nick_click_bound", False):
+            self.nick_click_bound = True
+            self.root.bind("<Button-1>", self.nick_outside_click, add="+")
+
+    def nick_outside_click(self, event):
+        popup = getattr(self, "nick_popup", None)
+        if popup is None:
+            return
+        try:
+            if str(event.widget).startswith(str(popup)):
+                return
+        except tk.TclError:
+            pass
+        self.close_nicks()
+
+    def pick_nick(self, field, nick, full):
+        parts = [w.strip() for w in field.get().split(",")]
+        if parts and parts[-1] and (not full or nick.startswith(parts[-1].lstrip("@").lower())):
+            parts = parts[:-1]
+        parts = [w for w in parts if w]
+        parts.append(nick)
+        text = ", ".join(parts)
+        field.delete(0, "end")
+        field.insert(0, text)
+        self.b_save("protected", text)
+        if full:
+            self.draw_nicks(field, True)
+        else:
+            self.close_nicks()
 
     def fill_bans_list(self):
         for child in self.bans_list.winfo_children():
@@ -3370,7 +3643,7 @@ class App:
         page.grid_columnconfigure(0, weight=1)
 
         tw = self.section(page, 0, 0, "Twitch", "Через него программа отстраняет людей и берёт аватарки. "
-                          "Токен Twitch действует несколько часов, перед стримом нажмите вход ещё раз.", span=2)
+                          "Вход нужен один раз: токен продлевается сам. Если не запускать программу около месяца, войдите заново.", span=2)
         self.tw_status = self.label(tw, self.bans.status_text(), 13, True,
                                     status_color(self.bans.status_text()))
         self.tw_status.pack(anchor="w", padx=22, pady=(0, 6))
@@ -3396,7 +3669,7 @@ class App:
         self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
         self.b_field(rules, "Слова «бан»", "ban_words", "text", 240)
         self.b_field(rules, "Слова «разбан»", "unban_words", "text", 240)
-        self.b_field(rules, "Нельзя отстранять", "protected", "text", 240)
+        self.protected_row(rules)
         self.label(rules, "Слова и ники пишите через запятую. Донат вида «бан ник» отстраняет, «разбан ник» "
                    "возвращает (стоит в N раз дороже суммы, которой отстранили).", 12, False, C["muted"],
                    justify="left", wraplength=420).pack(anchor="w", padx=22, pady=(4, 16))
