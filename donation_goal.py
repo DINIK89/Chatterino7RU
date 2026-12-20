@@ -18,6 +18,7 @@ import http.server
 import json
 import os
 import queue
+import re
 import secrets
 import sys
 import threading
@@ -81,6 +82,7 @@ DEFAULT_DATA = {
     "celebrate": None,
     "da": {"access_token": "", "refresh_token": "", "last_id": 0, "baselined": False},
     "dx": {"since": "", "seen": [], "access_token": "", "refresh_token": "", "expires_at": 0, "verifier": ""},
+    "bans": {},
 }
 
 
@@ -119,6 +121,7 @@ class Store:
         except (OSError, ValueError):
             self.data = {}
         merge_defaults(self.data, DEFAULT_DATA)
+        merge_defaults(self.data["bans"], BANS_DEFAULTS)
         view = self.data["settings"]["view"]
         if view.get("show_next") is False:
             view.setdefault("next_pos", "hidden")
@@ -784,12 +787,163 @@ setInterval(load, 1500);
 """
 
 
+# ======================= ОВЕРЛЕЙ ОТСТРАНЕНИЙ ДЛЯ OBS =======================
+
+BANS_HTML = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Отстранения</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  #list { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; padding: 8px;
+          transform-origin: top left; }
+  .card { position: relative; display: flex; align-items: center; gap: 14px; min-width: 330px; box-sizing: border-box;
+          padding: 12px 22px 14px 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.16);
+          box-shadow: 0 8px 26px rgba(0,0,0,0.38); animation: pop 0.4s cubic-bezier(.2,.9,.3,1.2); }
+  .card.out { animation: bye 0.45s ease-in forwards; }
+  @keyframes pop { from { opacity: 0; transform: translateX(-30px) scale(0.92); } to { opacity: 1; transform: none; } }
+  @keyframes bye { to { opacity: 0; transform: translateX(-30px) scale(0.92); } }
+  .ava { flex: none; width: 62px; height: 62px; border-radius: 50%; overflow: hidden; display: flex;
+         align-items: center; justify-content: center; font-weight: 700; font-size: 28px; color: #fff;
+         box-shadow: 0 0 0 3px rgba(255,255,255,0.2); }
+  .ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .title { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.8; }
+  .nick { font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .time { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .bar { position: absolute; left: 0; bottom: 0; height: 4px; }
+  .back .time { display: none; }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+var list = document.getElementById("list");
+var cards = {};
+var style = null;
+var RETURN_MS = 8000;
+
+function pad(n) { return n < 10 ? "0" + n : "" + n; }
+function fmt(ms) {
+  var s = Math.max(0, Math.ceil(ms / 1000));
+  var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return (h > 0 ? h + ":" + pad(m) : pad(m)) + ":" + pad(s % 60);
+}
+
+function applyStyle(st) {
+  style = st;
+  list.style.fontFamily = '"' + st.font + '", "Segoe UI", Arial, sans-serif';
+  list.style.zoom = (st.scale || 100) / 100;
+  list.style.setProperty("--bar", st.bar);
+}
+
+function makeCard(c) {
+  var el = document.createElement("div");
+  el.className = "card";
+  el.style.background = style.bgRgba;
+  el.style.color = style.text;
+  el.style.borderRadius = style.radius + "px";
+  var ava = document.createElement("div");
+  ava.className = "ava";
+  ava.style.background = style.bar;
+  var letter = (c.nick || "?").charAt(0).toUpperCase();
+  ava.textContent = letter;
+  if (c.avatar) {
+    var img = new Image();
+    img.onload = function () { ava.textContent = ""; ava.appendChild(img); };
+    img.src = c.avatar;
+  }
+  var info = document.createElement("div");
+  info.className = "info";
+  info.innerHTML = '<div class="title"></div><div class="nick"></div><div class="time"></div>';
+  info.querySelector(".nick").textContent = c.nick;
+  var bar = document.createElement("div");
+  bar.className = "bar";
+  bar.style.background = style.bar;
+  el.appendChild(ava); el.appendChild(info); el.appendChild(bar);
+  return { el: el, title: info.querySelector(".title"), time: info.querySelector(".time"), bar: bar, data: c,
+           gone: false };
+}
+
+function sync(state) {
+  applyStyle(state.style);
+  var seen = {};
+  state.cards.forEach(function (c) {
+    seen[c.id] = true;
+    if (!cards[c.id]) { cards[c.id] = makeCard(c); list.appendChild(cards[c.id].el); }
+    cards[c.id].data = c;
+  });
+  Object.keys(cards).forEach(function (id) {
+    if (!seen[id] && !cards[id].gone) { remove(id); }
+  });
+}
+
+function remove(id) {
+  var card = cards[id];
+  if (!card) { return; }
+  card.gone = true;
+  card.el.classList.add("out");
+  setTimeout(function () { if (card.el.parentNode) { card.el.parentNode.removeChild(card.el); } delete cards[id]; }, 480);
+}
+
+function tick() {
+  var now = Date.now();
+  Object.keys(cards).forEach(function (id) {
+    var card = cards[id], c = card.data;
+    if (card.gone) { return; }
+    var back = c.ret > 0 || now >= c.end;
+    var since = c.ret > 0 ? c.ret : c.end;
+    if (back) {
+      card.el.classList.add("back");
+      card.title.textContent = "Вернулся в чат";
+      card.bar.style.width = "0";
+      if (now - since > RETURN_MS) { remove(id); }
+    } else {
+      card.el.classList.remove("back");
+      card.title.textContent = "Отстранён от чата";
+      card.time.textContent = fmt(c.end - now);
+      card.bar.style.width = (100 * (c.end - now) / Math.max(1, c.end - c.start)) + "%";
+    }
+  });
+}
+
+function load() {
+  var s = document.createElement("script");
+  s.src = "bans_state.js?" + Date.now();
+  s.onload = function () { if (window.BANS_STATE) { sync(window.BANS_STATE); tick(); } s.remove(); };
+  s.onerror = function () { s.remove(); };
+  document.head.appendChild(s);
+}
+load();
+setInterval(load, 1000);
+setInterval(tick, 200);
+</script>
+</body>
+</html>
+"""
+
+
 def ensure_overlay_html():
     os.makedirs(OVERLAY_DIR, exist_ok=True)
     write_atomic(os.path.join(OVERLAY_DIR, "goal.html"), OVERLAY_HTML)
+    write_atomic(os.path.join(OVERLAY_DIR, "bans.html"), BANS_HTML)
 
 
 _LAST_STATE = [None]
+_LAST_BANS = [None]
+
+
+def write_bans_state(state):
+    text = "window.BANS_STATE = " + json.dumps(state, ensure_ascii=True) + ";\n"
+    if _LAST_BANS[0] == text:
+        return True
+    os.makedirs(OVERLAY_DIR, exist_ok=True)
+    if write_atomic(os.path.join(OVERLAY_DIR, "bans_state.js"), text):
+        _LAST_BANS[0] = text
+        return True
+    return False
+
 
 
 def write_overlay_state(snapshot):
@@ -808,9 +962,9 @@ def write_overlay_state(snapshot):
 LAST_HTTP_ERROR = [""]
 
 
-def http_request(url, method="GET", headers=None, form=None, timeout=15):
+def http_request(url, method="GET", headers=None, form=None, timeout=15, raw=None):
     """Возвращает (код ответа, разобранный JSON или None). Сеть не роняет программу."""
-    body = urllib.parse.urlencode(form).encode("utf-8") if form is not None else None
+    body = urllib.parse.urlencode(form).encode("utf-8") if form is not None else raw
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     request.add_header("User-Agent", "donation-goal/1.0")
     request.add_header("Accept", "application/json")
@@ -1178,6 +1332,308 @@ def wait_for_callback(timeout=180, port=DA_PORT, state=None, state_optional=Fals
     finally:
         server.server_close()
     return result.get("params"), result.get("error")
+
+
+# ======================= ОТСТРАНЕНИЯ ЗА ДОНАТ =======================
+
+TW_PORT = 47833
+TW_REDIRECT = "http://localhost:%d/callback" % TW_PORT
+TW_SCOPE = "moderator:manage:banned_users"
+TW_APP_ID = ""  # Client ID приложения Twitch (публичный), впишется при сборке или в настройках
+LOGIN_RE = re.compile(r"[A-Za-z0-9_]{3,25}")
+TOKEN_RE = re.compile(r"@?\w+", re.UNICODE)
+RETURN_SHOW_SECONDS = 8
+
+BANS_DEFAULTS = {
+    "enabled": False,
+    "dry_run": True,
+    "rub_per_minute": 100,
+    "max_minutes": 60,
+    "unban_factor": 2,
+    "ban_words": "бан",
+    "unban_words": "разбан",
+    "protected": "",
+    "scale": 100,
+    "client_id": "",
+    "token": "",
+    "user_id": "",
+    "login": "",
+    "expires_at": 0,
+    "active": [],
+    "recent": [],
+}
+
+
+def split_words(text):
+    return [w.strip().lower() for w in re.split(r"[,;\n]", text or "") if w.strip()]
+
+
+def parse_command(message, ban_words, unban_words):
+    """Ищет в сообщении команду и ник. Возвращает None (команды нет), {"cmd","nick"} или {"error"}."""
+    tokens = [m.group(0) for m in TOKEN_RE.finditer(message or "")]
+    for index, token in enumerate(tokens):
+        word = token.lstrip("@").lower()
+        if token.startswith("@"):
+            continue
+        if word in unban_words:
+            cmd = "unban"
+        elif word in ban_words:
+            cmd = "ban"
+        else:
+            continue
+        rest = tokens[index + 1:]
+        mentions = {t[1:].lower() for t in tokens if t.startswith("@") and LOGIN_RE.fullmatch(t[1:])}
+        direct = None
+        if rest:
+            first = rest[0].lstrip("@")
+            if LOGIN_RE.fullmatch(first):
+                direct = first
+        candidates = set(mentions)
+        if direct:
+            candidates.add(direct.lower())
+        if len(candidates) > 1:
+            return {"error": "в сообщении несколько ников"}
+        if not candidates:
+            return {"error": "после команды нет ника"}
+        nick = direct or next(iter(mentions))
+        return {"cmd": cmd, "nick": nick}
+    return None
+
+
+class TwitchAuth:
+    """Вход в Twitch одной кнопкой: токен приходит в адресе (implicit), секрет не нужен."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self.state = ""
+
+    def authorize_url(self):
+        self.state = secrets.token_urlsafe(16)
+        return "https://id.twitch.tv/oauth2/authorize?" + urllib.parse.urlencode({
+            "client_id": self.manager.client_id(),
+            "redirect_uri": TW_REDIRECT,
+            "response_type": "token",
+            "scope": TW_SCOPE,
+            "state": self.state,
+            "force_verify": "true",
+        })
+
+    def login_with_result(self, result):
+        token = result.get("access_token")
+        if not token:
+            return False
+        return self.manager.accept_token(token)
+
+
+class BansManager:
+    """Разбор донатов-команд, учёт активных отстранений и вызовы Twitch API."""
+
+    def __init__(self, store, http=http_request, now=time.time):
+        self.store = store
+        self.http = http
+        self.now = now
+        self.lock = threading.RLock()
+        self.exec_lock = threading.Lock()
+        self.auth = TwitchAuth(self)
+
+    @property
+    def d(self):
+        return self.store.data["bans"]
+
+    def client_id(self):
+        return self.d["client_id"].strip() or TW_APP_ID
+
+    def logged_in(self):
+        return bool(self.d["token"]) and self.d["expires_at"] > self.now() + 30
+
+    def logout(self):
+        self.d.update({"token": "", "user_id": "", "login": "", "expires_at": 0})
+        self.store.save()
+
+    def status_text(self):
+        d = self.d
+        if not self.client_id():
+            return "нужен Client ID приложения Twitch"
+        if not d["token"]:
+            return "не подключено - нажмите «Войти через Twitch»"
+        if not self.logged_in():
+            return "нужно войти заново (токен истёк)"
+        until = time.strftime("%H:%M", time.localtime(d["expires_at"]))
+        return "подключено как %s (токен до %s)" % (d["login"], until)
+
+    def accept_token(self, token):
+        status, body = self.http("https://id.twitch.tv/oauth2/validate", headers={"Authorization": "OAuth " + token})
+        if status != 200 or not isinstance(body, dict) or not body.get("user_id"):
+            return False
+        scopes = body.get("scopes") or []
+        if TW_SCOPE not in scopes:
+            return False
+        self.d.update({"token": token, "user_id": body["user_id"], "login": body.get("login", ""),
+                       "expires_at": self.now() + int(body.get("expires_in") or 0)})
+        if not self.d["client_id"].strip() and body.get("client_id"):
+            self.d["client_id"] = body["client_id"]
+        self.store.save()
+        return True
+
+    # ----- решение по донату -----
+
+    def find_active(self, nick):
+        nick = nick.lower()
+        for entry in self.d["active"]:
+            if entry["nick"] == nick and entry["end"] > self.now():
+                return entry
+        return None
+
+    def decide(self, event):
+        """None - обычный донат. Иначе словарь с action: ban / unban / skip."""
+        d = self.d
+        if not d["enabled"]:
+            return None
+        parsed = parse_command(event.get("message", ""), split_words(d["ban_words"]), split_words(d["unban_words"]))
+        if parsed is None:
+            return None
+        amount = float(event.get("amount") or 0)
+        donor = event.get("name", "")
+        if "error" in parsed:
+            return {"action": "skip", "reason": parsed["error"], "amount": amount, "donor": donor}
+        nick, cmd = parsed["nick"], parsed["cmd"]
+        base = {"nick": nick, "amount": amount, "donor": donor}
+        if cmd == "ban":
+            protected = set(split_words(d["protected"])) | {d["login"].lower()}
+            protected.discard("")
+            if nick.lower() in protected:
+                return dict(base, action="skip", reason="%s защищён от отстранения" % nick)
+            if self.find_active(nick):
+                return dict(base, action="skip", reason="%s уже отстранён" % nick)
+            rate = max(1, float(d["rub_per_minute"]))
+            minutes = int(amount // rate)
+            if minutes < 1:
+                return dict(base, action="skip", reason="мало: на отстранение нужно минимум %s" % fmt(rate))
+            capped = minutes > int(d["max_minutes"])
+            return dict(base, action="ban", minutes=min(minutes, int(d["max_minutes"])), capped=capped)
+        entry = self.find_active(nick)
+        if not entry:
+            return dict(base, action="skip", reason="%s сейчас не отстранён" % nick)
+        need = round(float(d["unban_factor"]) * float(entry["paid"]), 2)
+        if amount + 1e-9 < need:
+            return dict(base, action="skip", reason="для разбана %s нужно минимум %s" % (nick, fmt(need)))
+        return dict(base, action="unban", entry_id=entry["id"])
+
+    # ----- выполнение -----
+
+    def headers(self):
+        return {"Authorization": "Bearer " + self.d["token"], "Client-Id": self.client_id()}
+
+    def get_user(self, login):
+        status, body = self.http("https://api.twitch.tv/helix/users?" + urllib.parse.urlencode({"login": login}),
+                                 headers=self.headers())
+        if status == 200 and isinstance(body, dict) and body.get("data"):
+            return body["data"][0]
+        return None if status == 200 else False
+
+    def twitch_ban(self, user_id, minutes, reason):
+        query = urllib.parse.urlencode({"broadcaster_id": self.d["user_id"], "moderator_id": self.d["user_id"]})
+        payload = json.dumps({"data": {"user_id": user_id, "duration": int(minutes * 60), "reason": reason[:500]}})
+        headers = dict(self.headers(), **{"Content-Type": "application/json"})
+        return self.http("https://api.twitch.tv/helix/moderation/bans?" + query, "POST", headers=headers,
+                         raw=payload.encode("utf-8"))
+
+    def twitch_unban(self, user_id):
+        query = urllib.parse.urlencode({"broadcaster_id": self.d["user_id"], "moderator_id": self.d["user_id"],
+                                        "user_id": user_id})
+        return self.http("https://api.twitch.tv/helix/moderation/bans?" + query, "DELETE", headers=self.headers())
+
+    def execute(self, action):
+        """Выполняет решение. Возвращает строку для журнала. Вызывается не из окна (сеть)."""
+        d = self.d
+        dry = d["dry_run"]
+        nick = action["nick"]
+        if action["action"] == "skip":
+            return "Отстранения: донат %s от %s не сработал - %s." % (fmt(action["amount"]), action["donor"],
+                                                                      action["reason"])
+        if action["action"] == "ban":
+            minutes = action["minutes"]
+            info = {"id": "", "login": nick.lower(), "display_name": nick, "profile_image_url": ""}
+            if not dry:
+                if not self.logged_in():
+                    return "Отстранения: не подключён Twitch, %s не отстранён (донат %s)." % (nick, fmt(action["amount"]))
+                try:
+                    found = self.get_user(nick)
+                except ConnectionError as problem:
+                    return "Отстранения: нет связи с Twitch (%s), %s не отстранён." % (problem, nick)
+                if not found:
+                    return "Отстранения: на Twitch нет пользователя «%s», донат %s от %s без действия." % (
+                        nick, fmt(action["amount"]), action["donor"])
+                info = found
+                try:
+                    status, _ = self.twitch_ban(info["id"], minutes, "Донат от %s" % action["donor"])
+                except ConnectionError as problem:
+                    return "Отстранения: нет связи с Twitch (%s), %s не отстранён." % (problem, nick)
+                if status != 200:
+                    return "Отстранения: Twitch не принял бан %s: %s" % (nick, LAST_HTTP_ERROR[0] or status)
+            start = self.now()
+            with self.lock:
+                d["active"].append({
+                    "id": "b%d" % int(start * 1000), "nick": info["login"].lower(), "name": info["display_name"],
+                    "user_id": info["id"], "avatar": info.get("profile_image_url", ""), "start": start,
+                    "end": start + minutes * 60, "minutes": minutes, "paid": action["amount"],
+                    "donor": action["donor"], "ret": 0})
+                self.store.save()
+            note = " (ограничено максимумом)" if action.get("capped") else ""
+            return "ОТСТРАНЁН: %s на %d мин от %s за %s%s%s" % (
+                info["display_name"], minutes, action["donor"], fmt(action["amount"]), note,
+                " [тест: на Twitch не отправлено]" if dry else "")
+        return self.release(action["entry_id"], "донат %s от %s" % (fmt(action["amount"]), action["donor"]))
+
+    def release(self, entry_id, why):
+        d = self.d
+        with self.lock:
+            entry = next((e for e in d["active"] if e["id"] == entry_id), None)
+        if not entry:
+            return "Отстранения: такого отстранения уже нет."
+        if not d["dry_run"] and entry["user_id"]:
+            if not self.logged_in():
+                return "Отстранения: не подключён Twitch, разбан %s не выполнен." % entry["name"]
+            try:
+                status, _ = self.twitch_unban(entry["user_id"])
+            except ConnectionError as problem:
+                return "Отстранения: нет связи с Twitch (%s), разбан не выполнен." % problem
+            if status not in (200, 204):
+                return "Отстранения: Twitch не принял разбан %s: %s" % (entry["name"], LAST_HTTP_ERROR[0] or status)
+        with self.lock:
+            d["active"] = [e for e in d["active"] if e["id"] != entry_id]
+            entry["ret"] = self.now()
+            d["recent"].append(entry)
+            self.store.save()
+        return "РАЗБАН: %s вернулся в чат (%s)" % (entry["name"], why)
+
+    def tick(self):
+        """Окончание бана по времени: переносит в «вернулись», чистит старое. True, если что-то изменилось."""
+        now = self.now()
+        d = self.d
+        changed = False
+        with self.lock:
+            for entry in list(d["active"]):
+                if entry["end"] <= now:
+                    d["active"].remove(entry)
+                    entry["ret"] = entry["end"]
+                    d["recent"].append(entry)
+                    changed = True
+            keep = [e for e in d["recent"] if now - e["ret"] < RETURN_SHOW_SECONDS + 2]
+            if len(keep) != len(d["recent"]):
+                d["recent"] = keep
+                changed = True
+            if changed:
+                self.store.save()
+        return changed
+
+    def overlay_state(self, style):
+        with self.lock:
+            cards = [dict(id=e["id"], nick=e["name"], avatar=e["avatar"], start=int(e["start"] * 1000),
+                          end=int(e["end"] * 1000), ret=int(e["ret"] * 1000)) for e in self.d["active"]]
+            cards += [dict(id=e["id"], nick=e["name"], avatar=e["avatar"], start=int(e["start"] * 1000),
+                           end=int(e["end"] * 1000), ret=int(e["ret"] * 1000)) for e in self.d["recent"]]
+        return {"style": style, "cards": cards}
 
 
 # ======================= ПРИЛОЖЕНИЕ =======================
@@ -1638,6 +2094,7 @@ class App:
         self.store = Store()
         self.goal = Goal(self.store)
         self.providers = {"da": DonationAlerts(self.store), "dx": DonateX(self.store)}
+        self.bans = BansManager(self.store)
         self.queue = queue.Queue()
         self.stop = threading.Event()
         self.wake = threading.Event()
@@ -1658,6 +2115,7 @@ class App:
         self._view_job = None
         self.preview_pct = None
         self.view_built = False
+        self.bans_built = False
         self.show_page("home")
         self.refresh_all()
         for key in ("da", "dx"):
@@ -1665,6 +2123,8 @@ class App:
         for key in ("da", "dx"):
             threading.Thread(target=self.poll_loop, args=(key,), daemon=True).start()
         root.after(300, self.process_queue)
+        root.after(1000, self.bans_tick)
+        self.refresh_bans()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---------- общие элементы ----------
@@ -1711,14 +2171,15 @@ class App:
                             border_color=C["line"])
         side.grid(row=0, column=0, sticky="ns", padx=(16, 8), pady=16)
         side.grid_propagate(False)
-        side.grid_rowconfigure(6, weight=1)
+        side.grid_rowconfigure(7, weight=1)
         side.grid_columnconfigure(0, weight=1)
 
         self.label(side, "●  Донат-цель", 19, True).grid(row=0, column=0, sticky="w", padx=22, pady=(26, 2))
         self.label(side, "для OBS", 12, False, C["muted"]).grid(row=1, column=0, sticky="w", padx=44, pady=(0, 22))
 
         items = (("home", "⌂", "Главная"), ("goals", "◎", "Цели"),
-                 ("connections", "⇄", "Подключения"), ("view", "◐", "Вид и OBS"))
+                 ("connections", "⇄", "Подключения"), ("view", "◐", "Вид и OBS"),
+                 ("bans", "⛔", "Отстранения"))
         for index, (name, icon, title) in enumerate(items):
             button = ctk.CTkButton(side, text="%s    %s" % (icon, title), anchor="w", height=46, corner_radius=12,
                                    fg_color="transparent", hover_color=C["card2"], text_color=C["muted"],
@@ -1727,7 +2188,7 @@ class App:
             self.nav[name] = button
 
         box = ctk.CTkFrame(side, fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["line"])
-        box.grid(row=7, column=0, sticky="ew", padx=14, pady=(0, 16))
+        box.grid(row=8, column=0, sticky="ew", padx=14, pady=(0, 16))
         self.label(box, "Площадки", 12, True, C["muted"]).pack(anchor="w", padx=14, pady=(12, 4))
         for key, name in (("da", "DonationAlerts"), ("dx", "DonateX")):
             row = ctk.CTkFrame(box, fg_color="transparent", corner_radius=10, cursor="hand2")
@@ -1770,7 +2231,11 @@ class App:
         return inner
 
     def show_page(self, name):
-        titles = {"home": "Главная", "goals": "Цели", "connections": "Подключения", "view": "Вид и OBS"}
+        titles = {"home": "Главная", "goals": "Цели", "connections": "Подключения", "view": "Вид и OBS",
+                  "bans": "Отстранения за донат"}
+        if name == "bans" and not self.bans_built:
+            self.bans_built = True
+            self.build_bans()
         if name == "view" and not self.view_built:
             self.view_built = True
             self.build_view()
@@ -2542,7 +3007,20 @@ class App:
         for tier in new_tiers:
             self.log("ЦЕЛЬ ДОСТИГНУТА: %s (%s %s)" % (tier["name"], fmt(tier["amount"]), symbol))
             self.root.bell()
+        if self.bans.d["enabled"] and event.get("message"):
+            threading.Thread(target=self.run_ban_action, args=(event,), daemon=True).start()
         self.after_change()
+
+    def run_ban_action(self, event):
+        with self.bans.exec_lock:  # донаты обрабатываются по одному, иначе два бана одного ника пройдут сразу
+            try:
+                action = self.bans.decide(event)
+                text = self.bans.execute(action) if action else None
+            except Exception as problem:  # сеть и API не должны ронять программу
+                text = "Отстранения: ошибка %s" % problem
+        if text:
+            self.queue.put(("log", text))
+            self.queue.put(("bans",))
 
     def process_queue(self):
         try:
@@ -2555,6 +3033,8 @@ class App:
                     self.on_donation(item[1], item[2])
                 elif kind == "log":
                     self.log(item[1])
+                elif kind == "bans":
+                    self.refresh_bans()
         except queue.Empty:
             pass
         self.root.after(300, self.process_queue)
@@ -2757,6 +3237,184 @@ class App:
         self.providers["dx"].logout()
         self.log("DonateX отключён.")
         self.wake.set()
+
+    def bans_style(self):
+        settings = self.store.data["settings"]
+        bg = settings["bg_color"]
+        number = int(bg[1:], 16)
+        return {"font": settings["view"]["font"], "bar": settings["bar_color"], "text": settings["text_color"],
+                "bgRgba": "rgba(%d,%d,%d,0.9)" % (number >> 16, (number >> 8) & 255, number & 255),
+                "radius": int(settings["view"]["box_radius"]), "scale": int(self.bans.d["scale"])}
+
+    def bans_tick(self):
+        if self.bans.tick():
+            self.refresh_bans()
+        self.root.after(1000, self.bans_tick)
+
+    def refresh_bans(self):
+        write_bans_state(self.bans.overlay_state(self.bans_style()))
+        if self.bans_built:
+            self.fill_bans_list()
+            self.tw_status.configure(text=self.bans.status_text(),
+                                     text_color=status_color(self.bans.status_text()))
+
+    def tw_login(self):
+        if not self.bans.client_id():
+            self.dialog("Нужен Client ID", "Впишите Client ID приложения Twitch в поле ниже.")
+            return
+        threading.Thread(target=self._tw_login_thread, daemon=True).start()
+
+    def _tw_login_thread(self):
+        self._login_thread(self.bans.auth, "Twitch", TW_PORT)
+        self.queue.put(("bans",))
+
+    def tw_logout(self):
+        self.bans.logout()
+        self.log("Twitch отключён.")
+        self.refresh_bans()
+
+    def manual_release(self, entry_id):
+        threading.Thread(target=lambda: (self.queue.put(("log", self.bans.release(entry_id, "вручную"))),
+                                         self.queue.put(("bans",))), daemon=True).start()
+
+    def test_bans(self):
+        try:
+            amount = float(self.test_amount.get().replace(",", ".").replace(" ", ""))
+        except ValueError:
+            self.log("Проверка: сумма должна быть числом.")
+            return
+        event = {"message": self.test_message.get(), "amount": amount, "name": "Проверка"}
+        was = self.bans.d["enabled"]
+        self.bans.d["enabled"] = True
+        action = self.bans.decide(event)
+        self.bans.d["enabled"] = was
+        if action is None:
+            self.log("Проверка: это обычный донат, команды в нём нет.")
+        elif action["action"] == "skip":
+            self.log("Проверка: не сработает - %s." % action["reason"])
+        elif action["action"] == "ban":
+            self.log("Проверка: отстранит %s на %d мин%s." % (action["nick"], action["minutes"],
+                                                             " (ограничено максимумом)" if action["capped"] else ""))
+        else:
+            self.log("Проверка: разбанит %s." % action["nick"])
+
+    def b_save(self, key, value):
+        self.bans.d[key] = value
+        self.store.save()
+        self.refresh_bans()
+
+    def b_switch(self, parent, title, key):
+        switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
+                               progress_color=C["accent"], button_color="#ffffff", fg_color=C["line"],
+                               command=lambda: self.b_save(key, bool(switch.get())))
+        if self.bans.d[key]:
+            switch.select()
+        switch.pack(anchor="w", padx=22, pady=6)
+
+    def b_field(self, parent, title, key, kind="text", width=220):
+        row = self.v_row(parent, title)
+        field = self.entry(row, width, value=str(self.bans.d[key]))
+        field.pack(side="left")
+
+        def commit(event=None):
+            text = field.get().strip()
+            if kind == "text":
+                self.b_save(key, text)
+                return
+            try:
+                number = float(text.replace(",", ".")) if kind == "float" else int(float(text.replace(",", ".")))
+            except ValueError:
+                field.delete(0, "end")
+                field.insert(0, str(self.bans.d[key]))
+                return
+            number = max(1, number)
+            field.delete(0, "end")
+            field.insert(0, str(number))
+            self.b_save(key, number)
+
+        field.bind("<Return>", commit)
+        field.bind("<FocusOut>", commit)
+
+    def fill_bans_list(self):
+        for child in self.bans_list.winfo_children():
+            child.destroy()
+        active = self.bans.d["active"]
+        if not active:
+            self.label(self.bans_list, "Сейчас никто не отстранён.", 13, False, C["muted"]).pack(anchor="w", pady=4)
+            return
+        for entry in active:
+            row = ctk.CTkFrame(self.bans_list, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            left = max(0, int(entry["end"] - time.time()))
+            self.label(row, "%s   ·   %d:%02d осталось   ·   заплатил %s (%s)" % (
+                entry["name"], left // 60, left % 60, fmt(entry["paid"]), entry["donor"]), 13).pack(side="left")
+            self.button(row, "Разбанить", lambda i=entry["id"]: self.manual_release(i), "danger", 110).pack(
+                side="right")
+
+    def build_bans(self):
+        page = self.new_page("bans", scroll=True)
+        d = self.bans.d
+        page.grid_columnconfigure(0, weight=1)
+
+        tw = self.section(page, 0, 0, "Twitch", "Через него программа отстраняет людей и берёт аватарки. "
+                          "Токен Twitch действует несколько часов, перед стримом нажмите вход ещё раз.", span=2)
+        self.tw_status = self.label(tw, self.bans.status_text(), 13, True,
+                                    status_color(self.bans.status_text()))
+        self.tw_status.pack(anchor="w", padx=22, pady=(0, 6))
+        self.b_field(tw, "Client ID", "client_id", "text", 420)
+        row = ctk.CTkFrame(tw, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(6, 4))
+        self.button(row, "Войти через Twitch", self.tw_login, "primary", 190).pack(side="left")
+        self.button(row, "Отключить", self.tw_logout, "danger", 120).pack(side="left", padx=10)
+        self.button(row, "Открыть консоль Twitch", lambda: webbrowser.open("https://dev.twitch.tv/console/apps"),
+                    "soft", 210).pack(side="left")
+        self.label(tw, "В приложении Twitch укажите Redirect URL: " + TW_REDIRECT, 12, False, C["muted"]).pack(
+            anchor="w", padx=22, pady=(4, 2))
+        redirect_row = ctk.CTkFrame(tw, fg_color="transparent")
+        redirect_row.pack(fill="x", padx=22, pady=(0, 16))
+        self.button(redirect_row, "Копировать Redirect URL", lambda: self.copy_text(TW_REDIRECT), "soft", 220).pack(
+            side="left")
+
+        rules = self.section(page, 1, 0, "Правила")
+        self.b_switch(rules, "Отстранения включены", "enabled")
+        self.b_switch(rules, "Тестовый режим: в Twitch ничего не отправляется", "dry_run")
+        self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120)
+        self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120)
+        self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
+        self.b_field(rules, "Слова «бан»", "ban_words", "text", 240)
+        self.b_field(rules, "Слова «разбан»", "unban_words", "text", 240)
+        self.b_field(rules, "Нельзя отстранять", "protected", "text", 240)
+        self.label(rules, "Слова и ники пишите через запятую. Донат вида «бан ник» отстраняет, «разбан ник» "
+                   "возвращает (стоит в N раз дороже суммы, которой отстранили).", 12, False, C["muted"],
+                   justify="left", wraplength=420).pack(anchor="w", padx=22, pady=(4, 16))
+
+        check = self.section(page, 1, 1, "Проверить сообщение",
+                             "Покажет в журнале, что бы произошло, ничего не отправляя.")
+        row = self.v_row(check, "Текст доната")
+        self.test_message = self.entry(row, 260, value="бан vasya, за дело")
+        self.test_message.pack(side="left")
+        row = self.v_row(check, "Сумма")
+        self.test_amount = self.entry(row, 120, value="500")
+        self.test_amount.pack(side="left")
+        self.button(check, "Проверить", self.test_bans, "soft", 140).pack(anchor="w", padx=22, pady=(8, 16))
+
+        active = self.section(page, 2, 0, "Сейчас отстранены", span=2)
+        self.bans_list = ctk.CTkFrame(active, fg_color="transparent")
+        self.bans_list.pack(fill="x", padx=22, pady=(0, 16))
+
+        obs = self.section(page, 3, 0, "Карточка в OBS", span=2)
+        self.label(obs, "Источники → «+» → Браузер → «Локальный файл» и путь (размер источника, например, "
+                   "700 × 600):", 12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
+        path = os.path.join(OVERLAY_DIR, "bans.html")
+        row = ctk.CTkFrame(obs, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(0, 6))
+        field = self.entry(row, 560, value=path)
+        field.configure(state="readonly")
+        field.pack(side="left")
+        self.button(row, "Скопировать путь", lambda: self.copy_text(path), "primary", 170).pack(side="left", padx=14)
+        self.b_field(obs, "Масштаб карточек, %", "scale", "int", 120)
+        ctk.CTkFrame(obs, fg_color="transparent", height=10).pack()
+        self.fill_bans_list()
 
     def copy_text(self, text):
         self.root.clipboard_clear()
