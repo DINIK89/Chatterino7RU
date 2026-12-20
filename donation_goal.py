@@ -2388,7 +2388,9 @@ EN.update({
     "НАСТРОЙКИ": "SETTINGS", "Язык": "Language", "▶  Показать в OBS": "▶  Show in OBS",
     "Предпросмотр: дизайн, масштаб и прозрачность всей карточки. Точный вид с эффектами и прозрачностью фона покажет кнопка «Показать в OBS».":
         "Preview: design, scale and whole-card opacity. The exact look with effects and background opacity is shown by the \"Show in OBS\" button.",
-    "Выбери дизайн": "Pick a design", "Показ и эффекты": "Display and effects",
+    "Выбери дизайн": "Pick a design", "Прозрачность карточки, %": "Card opacity, %", "Прозрачность фона, %": "Background opacity, %",
+    "Впиши текст доната и нажми «Проверить»: программа напишет, что бы произошло, и ничего не отправит. Саму карточку показывает кнопка «Показать в OBS» выше.":
+        "Enter a donation text and press \"Check\": the program says what would happen and sends nothing. The card itself is shown by the \"Show in OBS\" button above.", "Показ и эффекты": "Display and effects",
     "Язык изменён, программа перезапустится.": "Language changed, the program will restart.",
 })
 LANG = "ru"
@@ -3433,6 +3435,7 @@ class App:
 
         slider.configure(command=from_slider)
         slider.set(max(low, min(high, view[key])))
+        self.add_stepper(row, box, 1, from_box, "right")
         box.pack(side="right", ipady=3)
         slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
         box.bind("<Return>", from_box)
@@ -4256,42 +4259,74 @@ class App:
         menu.set(next((label for value, label in choices if value == current), choices[0][1]))
         menu.pack(side="left")
 
-    def b_slider(self, parent, title, key, low, high):
-        """Ползунок плюс поле с числом; сохраняет с небольшой задержкой, чтобы не писать файл на каждый пиксель."""
+    def add_stepper(self, row, box, step, commit, side="left"):
+        """Две маленькие стрелки ▲▼ рядом с полем числа: прибавить / убавить на шаг."""
+        frame = ctk.CTkFrame(row, fg_color="transparent")
+        frame.pack(side=side, padx=(4, 0))
+
+        def bump(sign):
+            try:
+                cur = float(box.get().replace(",", ".").strip())
+            except ValueError:
+                cur = 0.0
+            text = "%g" % round(cur + sign * step, 3)
+            box.delete(0, "end")
+            box.insert(0, text)
+            commit()
+
+        for sign, glyph in ((1, "▲"), (-1, "▼")):
+            ctk.CTkButton(frame, text=glyph, width=26, height=17, corner_radius=5, font=font(8),
+                          fg_color=C["card2"], hover_color=C["line"], text_color=C["muted"], border_width=0,
+                          command=lambda sg=sign: bump(sg)).pack(pady=1)
+
+    def b_num(self, parent, title, key, low, high, step=1, top=None, slider=True):
+        """Число: ползунок + поле + стрелки. Сохраняет с небольшой задержкой, чтобы не писать файл на каждый пиксель."""
         row = self.v_row(parent, title)
-        box = self.entry(row, 64, value=str(self.bans.d[key]))
-        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=220,
-                               progress_color=C["accent2"], button_color=C["accent"],
-                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"])
-        slider.set(self.bans.d[key])
+        top = top if top is not None else high
+        is_float = isinstance(step, float)
+        text_of = lambda n: "%g" % round(n, 2)
+        box = self.entry(row, 64, value=text_of(self.bans.d[key]))
         jobs = self.__dict__.setdefault("_slider_jobs", {})
+        holder = {}
 
         def save(number):
             if key in jobs:
                 self.root.after_cancel(jobs[key])
             jobs[key] = self.root.after(250, lambda: self.b_save(key, number))
 
-        def from_slider(value):
-            number = int(round(value))
+        def set_n(number):
+            number = max(low, min(top, number))
+            number = round(number, 2) if is_float else int(round(number))
             box.delete(0, "end")
-            box.insert(0, str(number))
+            box.insert(0, text_of(number))
+            if "sl" in holder:
+                holder["sl"].set(max(low, min(high, number)))
             save(number)
 
         def from_box(event=None):
             try:
-                number = max(low, min(high, int(float(box.get().replace(",", ".")))))
+                number = float(box.get().replace(",", ".").strip())
             except ValueError:
-                number = int(self.bans.d[key])
-            box.delete(0, "end")
-            box.insert(0, str(number))
-            slider.set(number)
-            save(number)
+                number = self.bans.d[key]
+            set_n(number)
 
-        slider.configure(command=from_slider)
-        slider.pack(side="left")
-        box.pack(side="left", padx=12)
+        if slider:
+            steps = max(1, int(round((high - low) / float(step))))
+            sl = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=steps, width=200,
+                               progress_color=C["accent2"], button_color=C["accent"],
+                               button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"],
+                               command=lambda v: set_n(low + round((v - low) / float(step)) * step))
+            sl.set(max(low, min(high, self.bans.d[key])))
+            sl.pack(side="left")
+            holder["sl"] = sl
+        box.pack(side="left", padx=12 if slider else 0)
         box.bind("<Return>", from_box)
         box.bind("<FocusOut>", from_box)
+        self.add_stepper(row, box, step, from_box)
+
+    def b_slider(self, parent, title, key, low, high):
+        self.b_num(parent, title, key, low, high, 1)
+
 
     def b_switch(self, parent, title, key):
         switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
@@ -4301,7 +4336,7 @@ class App:
             switch.select()
         switch.pack(anchor="w", padx=22, pady=6)
 
-    def b_field(self, parent, title, key, kind="text", width=220):
+    def b_field(self, parent, title, key, kind="text", width=220, step=1):
         row = self.v_row(parent, title)
         field = self.entry(row, width, value=str(self.bans.d[key]))
         field.pack(side="left")
@@ -4324,6 +4359,8 @@ class App:
 
         field.bind("<Return>", commit)
         field.bind("<FocusOut>", commit)
+        if kind in ("int", "float"):
+            self.add_stepper(row, field, step, commit)
         return field, row
 
     # ----- ники из чата: подсказки при вводе и список «Из чата» -----
@@ -4600,9 +4637,9 @@ class App:
         rules = self.section(page, 1, 0, "Правила", span=2)
         self.b_switch(rules, "Отстранения включены", "enabled")
         self.b_switch(rules, "Тестовый режим (без отправки в Twitch)", "dry_run")
-        self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120)
-        self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120)
-        self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120)
+        self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120, 10)
+        self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120, 5)
+        self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120, 0.5)
         row = self.v_row(rules, "Слова команд")
         self.words_button = self.button(row, self.words_caption(), self.open_words_window, "soft", 380)
         self.words_button.pack(side="left")
@@ -4615,30 +4652,13 @@ class App:
                    "подписчики) Twitch сообщает сам; если входили раньше, войдите ещё раз, чтобы дать доступ.", 12, False, C["muted"],
                    justify="left", wraplength=520).pack(anchor="w", padx=22, pady=(4, 16))
 
-        check = self.section(page, 2, 0, "Проверить сообщение", span=2, hint=
-                             "«Проверить» пишет, что бы произошло, и ничего не отправляет. «Показать карточку в OBS» выводит "
-                                  "тестовую карточку на 30 секунд, чтобы увидеть её в OBS.")
-        row = self.v_row(check, "Текст доната")
-        self.test_message = self.entry(row, 260, value="бан vasya, за дело")
-        self.test_message.pack(side="left")
-        row = self.v_row(check, "Сумма")
-        self.test_amount = self.entry(row, 120, value="500")
-        self.test_amount.pack(side="left")
-        buttons = ctk.CTkFrame(check, fg_color="transparent")
-        buttons.pack(anchor="w", padx=22, pady=(8, 4))
-        self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
-        self.button(buttons, "Показать карточку в OBS", self.show_demo_card, "primary", 240).pack(side="left", padx=10)
-        self.button(buttons, "Показать 3 карточки", lambda: self.show_demo_card(True), "soft", 200).pack(side="left")
-        self.test_result = self.label(check, "", 13, False, C["muted"], wraplength=640, justify="left")
-        self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
-
         imm = self.section(page, 3, 0, "Иммунитет за донат", span=2,
                            hint="Донат «иммунитет ник» на нужную сумму защищает ник от отстранений на время. "
                                 "Кратная сумма продлевает срок: при цене 500 ₽ донат 1000 ₽ даёт два срока (но не больше максимума).")
         self.b_switch(imm, "Иммунитет включён", "immunity_enabled")
-        self.b_field(imm, "Цена, ₽", "immunity_rub", "float", 120)
-        self.b_field(imm, "Срок за цену, минут", "immunity_minutes", "int", 120)
-        self.b_field(imm, "Максимум, минут", "immunity_max", "int", 120)
+        self.b_field(imm, "Цена, ₽", "immunity_rub", "float", 120, 50)
+        self.b_field(imm, "Срок за цену, минут", "immunity_minutes", "int", 120, 5)
+        self.b_field(imm, "Максимум, минут", "immunity_max", "int", 120, 10)
         self.imm_list = ctk.CTkFrame(imm, fg_color="transparent")
         self.imm_list.pack(fill="x", padx=22, pady=(8, 16))
 
@@ -4681,18 +4701,34 @@ class App:
                    justify="left").pack(anchor="w", pady=(6, 6))
         self.button(side, "▶  Показать в OBS", lambda: self.show_demo_card(True), "primary", 190).pack(anchor="w")
 
-        opts = self.section(page2, 2, 0, "Показ и эффекты", span=2)
+        opts = self.section(page2, 3, 0, "Показ и эффекты", span=2)
+        check = self.section(page2, 2, 0, "Проверить сообщение", span=2, hint=
+                             "Впиши текст доната и нажми «Проверить»: программа напишет, что бы произошло, и ничего не отправит. "
+                                  "Саму карточку показывает кнопка «Показать в OBS» выше.")
+        row = self.v_row(check, "Текст доната")
+        self.test_message = self.entry(row, 260, value="бан vasya, за дело")
+        self.test_message.pack(side="left")
+        row = self.v_row(check, "Сумма")
+        self.test_amount = self.entry(row, 120, value="500")
+        self.test_amount.pack(side="left")
+        buttons = ctk.CTkFrame(check, fg_color="transparent")
+        buttons.pack(anchor="w", padx=22, pady=(8, 4))
+        self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
+        self.test_result = self.label(check, "", 13, False, C["muted"], wraplength=640, justify="left")
+        self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
+
+
         self.b_option(opts, "Показ", "mode", [("rotate", "По одной (карточки сменяют друг друга)"),
                                              ("row", "Все сразу (в ряд)")], 340)
         self.b_option(opts, "Эффект смены", "effect", BAN_EFFECTS)
-        self.b_field(opts, "Менять каждые, сек", "interval", "float", 120)
-        self.b_field(opts, "Время эффекта, сек", "effect_sec", "float", 120)
+        self.b_num(opts, "Менять каждые, сек", "interval", 0.5, 30, 0.5)
+        self.b_num(opts, "Время эффекта, сек", "effect_sec", 0.1, 3, 0.1)
         self.label(opts, "«Менять каждые» - как часто карточка сменяется на следующую. «Время эффекта» - сколько длится сам "
                    "переход: чем меньше, тем быстрее.", 12, False, C["muted"], wraplength=640, justify="left").pack(
             anchor="w", padx=22, pady=(0, 6))
-        self.b_slider(opts, "Прозрачность всей карточки, %", "alpha_all", 10, 100)
-        self.b_slider(opts, "Прозрачность только фона, %", "alpha_bg", 0, 100)
-        self.b_field(opts, "Масштаб карточек, %", "scale", "int", 120)
+        self.b_slider(opts, "Прозрачность карточки, %", "alpha_all", 10, 100)
+        self.b_slider(opts, "Прозрачность фона, %", "alpha_bg", 0, 100)
+        self.b_num(opts, "Масштаб карточек, %", "scale", 30, 300, 5, 500)
         ctk.CTkFrame(opts, fg_color="transparent", height=10).pack()
         self.draw_card_preview()
         self.fill_bans_list()
