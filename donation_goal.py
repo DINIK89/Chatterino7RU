@@ -125,7 +125,7 @@ class Store:
         merge_defaults(self.data["bans"], BANS_DEFAULTS)
         if self.data["bans"]["ban_words"].strip().lower() == "бан":
             self.data["bans"]["ban_words"] = BAN_WORDS_DEFAULT
-        if self.data["bans"]["mode"] not in ("rotate", "row"):
+        if self.data["bans"]["mode"] not in ("rotate", "row", "col"):
             self.data["bans"]["mode"] = "rotate"
         if self.data["bans"]["unban_words"].strip().lower() == "разбан":
             self.data["bans"]["unban_words"] = UNBAN_WORDS_DEFAULT
@@ -809,6 +809,8 @@ BANS_HTML = """<!DOCTYPE html>
   .m-row #stage { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; padding: 14px; }
   .m-rotate .cd { position: absolute; left: 14px; top: 14px; display: none; width: max-content; }
   .m-row .cd { position: relative; }
+  .m-col #stage { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; padding: 14px; }
+  .m-col .cd { position: relative; }
 
   .cd { color: #fff; display: flex; align-items: center; gap: 10px; min-width: 250px; max-width: 330px; box-sizing: border-box;
         opacity: var(--all, 1); font-family: inherit; }
@@ -884,7 +886,6 @@ BANS_HTML = """<!DOCTYPE html>
   .e-flipx      .out { animation: fxOut var(--dur,.6s) ease forwards; } .e-flipx .in { animation: fxIn var(--dur,.6s) ease; }
   .e-blur       .out { animation: bOut var(--dur,.6s) ease forwards; }  .e-blur .in { animation: bIn var(--dur,.6s) ease; }
   .e-drop       .out { animation: dpOut var(--dur,.6s) ease-in forwards; } .e-drop .in { animation: dpIn var(--dur,.6s) cubic-bezier(.3,1.5,.5,1); }
-  .m-row .cd.in { animation: fIn .4s ease; } .m-row .cd.out { animation: fOut .45s ease forwards; }
   @keyframes slOut { to { transform: translateX(-110%); } } @keyframes slIn { from { transform: translateX(110%); } }
   @keyframes srOut { to { transform: translateX(110%); } }  @keyframes srIn { from { transform: translateX(-110%); } }
   @keyframes suOut { to { transform: translateY(-130%); } } @keyframes suIn { from { transform: translateY(130%); } }
@@ -904,7 +905,7 @@ BANS_HTML = """<!DOCTYPE html>
 var wrap = document.getElementById("wrap");
 var stage = document.getElementById("stage");
 var cards = {}, order = [], style = null, builtDesign = 0;
-var shownId = null, lastSwitch = 0, RETURN_MS = 8000, PAD = 14;
+var shownId = null, lastSwitch = 0, RETURN_MS = 8000, PAD = 14, shown = [], page = 0, builtMode = "";
 
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 function fmt(ms) {
@@ -916,7 +917,7 @@ function durMs() { return Math.max(100, (style.dur || 0.6) * 1000); }
 
 function applyStyle(st) {
   style = st;
-  document.body.className = "e-" + (st.effect || "slideleft") + " m-" + (st.mode === "row" ? "row" : "rotate");
+  document.body.className = "e-" + (st.effect || "slideleft") + " m-" + (st.mode === "row" ? "row" : st.mode === "col" ? "col" : "rotate");
   wrap.style.zoom = (st.scale || 100) / 100;
   wrap.style.fontFamily = '"' + st.font + '", "Segoe UI", Arial, sans-serif';
   var r = document.documentElement.style;
@@ -947,11 +948,11 @@ function makeCard(c) {
 
 function clearAll() {
   Object.keys(cards).forEach(function (id) { if (cards[id].el.parentNode) { cards[id].el.parentNode.removeChild(cards[id].el); } });
-  cards = {}; order = []; shownId = null;
+  cards = {}; order = []; shownId = null; shown = []; page = 0;
 }
 
 function measure() {
-  if (style.mode === "row") { stage.style.width = ""; stage.style.height = ""; return; }
+  if (style.mode !== "rotate") { stage.style.width = ""; stage.style.height = ""; return; }
   var w = 0, h = 0;
   order.forEach(function (id) {
     var el = cards[id].el, was = el.style.display;
@@ -965,15 +966,16 @@ function measure() {
 
 function sync(state) {
   var design = state.style.design || 3;
-  if (builtDesign && design !== builtDesign) { clearAll(); }
-  builtDesign = design;
+  var gm = state.style.mode === "row" || state.style.mode === "col" ? state.style.mode : "rotate";
+  if ((builtDesign && design !== builtDesign) || (builtMode && builtMode !== gm)) { clearAll(); }
+  builtDesign = design; builtMode = gm;
   applyStyle(state.style);
   var seen = {}, changed = false;
   state.cards.forEach(function (c) {
     seen[c.id] = true;
     if (!cards[c.id]) {
       cards[c.id] = makeCard(c); order.push(c.id); stage.appendChild(cards[c.id].el); changed = true;
-      if (style.mode === "row") { cards[c.id].el.classList.add("in"); (function (e) { setTimeout(function () { e.classList.remove("in"); }, 600); })(cards[c.id].el); }
+      if (style.mode !== "rotate") { cards[c.id].el.style.display = "none"; }
     }
     cards[c.id].data = c;
   });
@@ -1007,17 +1009,40 @@ function remove(id) {
     if (card.el.parentNode) { card.el.parentNode.removeChild(card.el); }
     delete cards[id]; order = order.filter(function (x) { return x !== id; }); measure();
   };
-  if (style.mode === "row") {
-    card.el.classList.add("out");
-    setTimeout(finish, 500);
+  if (style.mode !== "rotate") {
+    var at = shown.indexOf(id);
+    if (at >= 0) { shown.splice(at, 1); hideCard(card, finish); } else { finish(); }
   } else if (shownId === id) {
     shownId = null; lastSwitch = Date.now();
     hideCard(card, finish);
   } else { finish(); }
 }
 
+function paginate(now) {
+  var ids = order.filter(function (id) { return !cards[id].gone; });
+  ids.forEach(function (id) { cards[id].count.textContent = ""; });
+  if (!ids.length) { return; }
+  var n = Math.max(1, Math.round(style.visible || 3));
+  var pages = Math.ceil(ids.length / n);
+  var every = Math.max(0.5, style.interval || 3) * 1000;
+  if (page >= pages) { page = 0; }
+  if (pages > 1 && now - lastSwitch >= every && !paginate.busy) { page = (page + 1) % pages; lastSwitch = now; }
+  var want = ids.slice(page * n, page * n + n);
+  var same = want.length === shown.length && want.every(function (id) { return shown.indexOf(id) >= 0; });
+  if (same || paginate.busy) { return; }
+  var gone = shown.filter(function (id) { return want.indexOf(id) < 0 && cards[id]; });
+  var fresh = want.filter(function (id) { return shown.indexOf(id) < 0; });
+  gone.forEach(function (id) { hideCard(cards[id]); });
+  shown = want.slice();
+  var go = function () {
+    paginate.busy = false;
+    fresh.forEach(function (id) { if (cards[id] && !cards[id].gone) { showCard(cards[id]); } });
+  };
+  if (gone.length) { paginate.busy = true; setTimeout(go, durMs() + 80); } else { go(); }
+}
+
 function rotate(now) {
-  if (style.mode === "row") { return; }
+  if (style.mode !== "rotate") { paginate(now); return; }
   var ids = order.filter(function (id) { return !cards[id].gone; });
   ids.forEach(function (id, i) { cards[id].count.textContent = ids.length > 1 ? (i + 1) + "/" + ids.length : ""; });
   if (!ids.length) { return; }
@@ -1544,6 +1569,7 @@ BANS_DEFAULTS = {
     "protect_subs": False,
     "scale": 100,
     "mode": "rotate",
+    "visible": 3,
     "design": 3,
     "effect": "slideleft",
     "interval": 3,
@@ -2388,7 +2414,8 @@ EN.update({
     "НАСТРОЙКИ": "SETTINGS", "Язык": "Language", "▶  Показать в OBS": "▶  Show in OBS",
     "Предпросмотр: дизайн, масштаб и прозрачность всей карточки. Точный вид с эффектами и прозрачностью фона покажет кнопка «Показать в OBS».":
         "Preview: design, scale and whole-card opacity. The exact look with effects and background opacity is shown by the \"Show in OBS\" button.",
-    "Выбери дизайн": "Pick a design", "Прозрачность карточки, %": "Card opacity, %", "Прозрачность фона, %": "Background opacity, %",
+    "Выбери дизайн": "Pick a design", "Горизонтально (в ряд)": "Horizontal (in a row)",
+    "Вертикально (в столбик)": "Vertical (in a column)", "Сколько показывать сразу": "How many at once", "Прозрачность карточки, %": "Card opacity, %", "Прозрачность фона, %": "Background opacity, %",
     "Впиши текст доната и нажми «Проверить»: программа напишет, что бы произошло, и ничего не отправит. Саму карточку показывает кнопка «Показать в OBS» выше.":
         "Enter a donation text and press \"Check\": the program says what would happen and sends nothing. The card itself is shown by the \"Show in OBS\" button above.", "Показ и эффекты": "Display and effects",
     "Язык изменён, программа перезапустится.": "Language changed, the program will restart.",
@@ -4138,8 +4165,8 @@ class App:
         bg = settings["bg_color"]
         number = int(bg[1:], 16)
         d = self.bans.d
-        return {"font": settings["view"]["font"], "scale": int(d["scale"]), "mode": d["mode"],
-                "design": int(d["design"]), "effect": d["effect"], "interval": max(1.0, float(d["interval"])),
+        return {"font": settings["view"]["font"], "scale": int(d["scale"]), "mode": d["mode"], "visible": max(1, int(d.get("visible", 3))),
+                "design": int(d["design"]), "effect": d["effect"], "interval": max(0.5, float(d["interval"])),
                 "dur": min(3.0, max(0.1, float(d["effect_sec"]))), "all": int(d["alpha_all"]), "bg": int(d["alpha_bg"])}
 
     def bans_tick(self):
@@ -4719,7 +4746,9 @@ class App:
 
 
         self.b_option(opts, "Показ", "mode", [("rotate", "По одной (карточки сменяют друг друга)"),
-                                             ("row", "Все сразу (в ряд)")], 340)
+                                             ("row", "Горизонтально (в ряд)"),
+                                             ("col", "Вертикально (в столбик)")], 340)
+        self.b_num(opts, "Сколько показывать сразу", "visible", 1, 10, 1)
         self.b_option(opts, "Эффект смены", "effect", BAN_EFFECTS)
         self.b_num(opts, "Менять каждые, сек", "interval", 0.5, 30, 0.5)
         self.b_num(opts, "Время эффекта, сек", "effect_sec", 0.1, 3, 0.1)
@@ -4728,7 +4757,7 @@ class App:
             anchor="w", padx=22, pady=(0, 6))
         self.b_slider(opts, "Прозрачность карточки, %", "alpha_all", 10, 100)
         self.b_slider(opts, "Прозрачность фона, %", "alpha_bg", 0, 100)
-        self.b_num(opts, "Масштаб карточек, %", "scale", 30, 300, 5, 500)
+        self.b_num(opts, "Масштаб карточек, %", "scale", 30, 300, 1, 500)
         ctk.CTkFrame(opts, fg_color="transparent", height=10).pack()
         self.draw_card_preview()
         self.fill_bans_list()
