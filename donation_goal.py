@@ -1887,12 +1887,21 @@ class BansManager:
             protected.discard("")
             if nick.lower() in protected:
                 return dict(base, action="skip", reason="%s защищён от отстранения" % nick)
-            if self.find_active(nick):
-                return dict(base, action="skip", reason="%s уже отстранён" % nick)
+            active = self.find_active(nick)
             shield = self.find_immunity(nick)
             if shield:
                 return dict(base, action="skip", reason="у %s иммунитет до %s" % (
                     nick, time.strftime("%H:%M", time.localtime(shield["end"]))))
+            if active:
+                rate = max(1, float(d["rub_per_minute"]))
+                add = int(amount // rate)
+                if add < 1:
+                    return dict(base, action="skip", reason="мало: на отстранение нужно минимум %s" % fmt(rate))
+                left = max(0, int((active["end"] - self.now()) // 60))
+                room = int(d["max_minutes"]) - left
+                if room < 1:
+                    return dict(base, action="skip", reason="у %s уже максимальный срок" % nick)
+                return dict(base, action="extend", entry_id=active["id"], minutes=min(add, room), capped=add > room)
             blocked = self.group_block(nick, fetch)
             if blocked:
                 return dict(base, action="skip", reason=blocked)
@@ -2033,6 +2042,31 @@ class BansManager:
             note = " (ограничено максимумом)" if action.get("capped") else ""
             return "ОТСТРАНЁН: %s на %d мин от %s за %s%s%s" % (
                 info["display_name"], minutes, action["donor"], fmt(action["amount"]), note,
+                " [тест: на Twitch не отправлено]" if dry else "")
+        if action["action"] == "extend":
+            with self.lock:
+                entry = next((e for e in d["active"] if e["id"] == action["entry_id"]), None)
+            if not entry:
+                return "Отстранения: такого отстранения уже нет."
+            add = action["minutes"]
+            total = int(-(-(entry["end"] + add * 60 - self.now()) // 60))
+            if not dry and entry["user_id"]:
+                if not self.ready():
+                    return "Отстранения: не подключён Twitch, срок %s не продлён." % entry["name"]
+                try:
+                    status, _ = self.twitch_ban(entry["user_id"], total, "Донат от %s" % action["donor"])
+                except ConnectionError as problem:
+                    return "Отстранения: нет связи с Twitch (%s), срок не продлён." % problem
+                if status != 200:
+                    return "Отстранения: Twitch не принял продление %s: %s" % (entry["name"], LAST_HTTP_ERROR[0] or status)
+            with self.lock:
+                entry["end"] += add * 60
+                entry["minutes"] = int(entry.get("minutes", 0)) + add
+                entry["paid"] = round(float(entry["paid"]) + action["amount"], 2)
+                self.store.save()
+            note = " (ограничено максимумом)" if action.get("capped") else ""
+            return "ПРОДЛЕНО: %s ещё на %d мин, всего осталось %d мин (от %s за %s)%s%s" % (
+                entry["name"], add, total, action["donor"], fmt(action["amount"]), note,
                 " [тест: на Twitch не отправлено]" if dry else "")
         return self.release(action["entry_id"], "донат %s от %s" % (fmt(action["amount"]), action["donor"]))
 
@@ -2414,7 +2448,13 @@ EN.update({
     "НАСТРОЙКИ": "SETTINGS", "Язык": "Language", "▶  Показать в OBS": "▶  Show in OBS",
     "Предпросмотр: дизайн, масштаб и прозрачность всей карточки. Точный вид с эффектами и прозрачностью фона покажет кнопка «Показать в OBS».":
         "Preview: design, scale and whole-card opacity. The exact look with effects and background opacity is shown by the \"Show in OBS\" button.",
-    "Выбери дизайн": "Pick a design", "Горизонтально (в ряд)": "Horizontal (in a row)",
+    "Выбери дизайн": "Pick a design",
+    "у %s уже максимальный срок": "%s already has the maximum duration",
+    "Отстранения: не подключён Twitch, срок %s не продлён.": "Bans: Twitch not connected, duration of %s not extended.",
+    "Отстранения: нет связи с Twitch (%s), срок не продлён.": "Bans: no connection to Twitch (%s), duration not extended.",
+    "Отстранения: Twitch не принял продление %s: %s": "Bans: Twitch refused to extend %s: %s",
+    "ПРОДЛЕНО: %s ещё на %d мин, всего осталось %d мин (от %s за %s)%s%s": "EXTENDED: %s for %d more min, %d min left in total (from %s for %s)%s%s",
+    "Продлит отстранение %s ещё на %d мин%s.": "Will extend the ban of %s by %d more min%s.", "Горизонтально (в ряд)": "Horizontal (in a row)",
     "Вертикально (в столбик)": "Vertical (in a column)", "Сколько показывать сразу": "How many at once", "Прозрачность карточки, %": "Card opacity, %", "Прозрачность фона, %": "Background opacity, %",
     "Впиши текст доната и нажми «Проверить»: программа напишет, что бы произошло, и ничего не отправит. Саму карточку показывает кнопка «Показать в OBS» выше.":
         "Enter a donation text and press \"Check\": the program says what would happen and sends nothing. The card itself is shown by the \"Show in OBS\" button above.", "Показ и эффекты": "Display and effects",
@@ -4245,6 +4285,9 @@ class App:
         elif action["action"] == "ban":
             text = "Отстранит %s на %d мин%s." % (action["nick"], action["minutes"],
                                                  " (ограничено максимумом)" if action["capped"] else "")
+        elif action["action"] == "extend":
+            text = "Продлит отстранение %s ещё на %d мин%s." % (action["nick"], action["minutes"],
+                                                               " (ограничено максимумом)" if action["capped"] else "")
         elif action["action"] == "immunity":
             text = "Даст иммунитет %s на %d мин." % (action["nick"], action["minutes"])
         else:
