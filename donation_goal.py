@@ -1673,35 +1673,49 @@ def status_color(text):
     return C["bad"]
 
 
+def paint_scene(canvas, scene, background, x=0, y=0, anchor="nw"):
+    """Рисует сцену со сглаживанием и кладёт на холст картинкой (чтобы не было «лесенки» tkinter)."""
+    from PIL import Image, ImageTk
+    picture = render_scene_image(scene, 1.0, 3)
+    back = Image.new("RGBA", picture.size, background)
+    back.alpha_composite(picture)
+    canvas._aa_photo = ImageTk.PhotoImage(back.convert("RGB"))
+    canvas.delete("all")
+    canvas.create_image(x, y, anchor=anchor, image=canvas._aa_photo)
+
+
 class Ring(tk.Canvas):
     """Круговой индикатор с мягким свечением и переходом цвета от синего к фиолетовому."""
 
     def __init__(self, master, size=190):
         super().__init__(master, width=size, height=size, bg=C["card"], highlightthickness=0)
         self.size = size
+        self._last = None
 
     def set(self, pct, caption):
-        self.delete("all")
-        s, pad, width = self.size, 24, 14
-        box = (pad, pad, s - pad, s - pad)
-        self.create_oval(*box, outline=C["line"], width=width)
         pct = max(0.0, min(1.0, pct))
+        key = (round(pct, 4), caption)
+        if key == self._last:
+            return
+        self._last = key
+        points = self.winfo_fpixels("1i") / 72.0
+        s, thick = self.size, 14
+        mid = s / 2.0 - 24 - thick / 2.0 + 7
+        mid = (s - 48) / 2.0
+        cx = cy = s / 2.0
+        items = [_arc(cx, cy, mid, thick, 0, 360, C["line"])]
+        total = min(359.9, 360 * pct)
         if pct > 0:
-            total = min(359.9, 360 * pct)
-            for extra, strength in ((16, 0.10), (9, 0.20), (4, 0.34)):
-                self.create_arc(*box, start=90, extent=-total, style="arc", width=width + extra,
-                                outline=mix(C["card"], C["accent"], strength))
-            step = 3.0
-            count = int(total // step) + 1
+            items.append(_arc(cx, cy, mid, thick + 16, 0, total, C["accent"], 0.10, False, blur=3))
+            items.append(_arc(cx, cy, mid, thick + 9, 0, total, C["accent"], 0.20, False, blur=3))
+            items.append(_arc(cx, cy, mid, thick + 4, 0, total, C["accent"], 0.34, False, blur=2))
+            count = 60
             for i in range(count):
-                length = min(step + 0.6, total - i * step)
-                if length <= 0:
-                    break
-                self.create_arc(*box, start=90 - i * step, extent=-length, style="arc", width=width,
-                                outline=mix(C["accent"], C["accent2"], i / max(1, count - 1)))
-        self.create_text(s / 2, s / 2 - 8, text="%d%%" % round(pct * 100), fill=C["text"],
-                         font=("Segoe UI", 28, "bold"))
-        self.create_text(s / 2, s / 2 + 24, text=caption, fill=C["muted"], font=("Segoe UI", 10))
+                items.append(_arc(cx, cy, mid, thick, total * i / count, min(total, total * (i + 1) / count + 0.7),
+                                  mix(C["accent"], C["accent2"], i / (count - 1))))
+        items.append(_text(cx, cy - 8, "%d%%" % round(pct * 100), 28 * points, C["text"], "center", True))
+        items.append(_text(cx, cy + 24, caption, 10 * points, C["muted"], "center", False))
+        paint_scene(self, {"w": s, "h": s, "font": "Segoe UI", "items": items}, (26, 24, 30, 255))
 
 
 class Bar(tk.Canvas):
@@ -1710,52 +1724,51 @@ class Bar(tk.Canvas):
     def __init__(self, master):
         super().__init__(master, height=92, bg=C["card"], highlightthickness=0)
         self.snap = None
-        self.bind("<Configure>", lambda event: self.redraw())
+        self._job = None
+        self._last = None
+        self.bind("<Configure>", lambda event: self.schedule())
 
     def set(self, snap):
         self.snap = snap
-        self.redraw()
+        self.schedule()
 
-    def pill(self, x0, y0, x1, y1, color):
-        h = y1 - y0
-        self.create_oval(x0, y0, x0 + h, y1, fill=color, outline="")
-        self.create_oval(x1 - h, y0, x1, y1, fill=color, outline="")
-        self.create_rectangle(x0 + h / 2, y0, x1 - h / 2, y1, fill=color, outline="")
+    def schedule(self):
+        if self._job:
+            self.after_cancel(self._job)
+        self._job = self.after(30, self.redraw)
 
     def redraw(self):
-        self.delete("all")
+        self._job = None
         snap = self.snap
         width = self.winfo_width()
         if not snap or width < 80:
             return
+        key = (width, json.dumps(snap, sort_keys=True, default=str))
+        if key == self._last:
+            return
+        self._last = key
+        points = self.winfo_fpixels("1i") / 72.0
         left, right, top, bottom = 26, width - 26, 16, 40
         h = bottom - top
-        self.pill(left, top, right, bottom, C["line"])
-        if snap["max"] <= 0:
-            return
-        frac = max(0.0, min(1.0, snap["total"] / snap["max"]))
-        x_end = left + (right - left) * frac
-        if x_end - left >= h:
-            self.pill(left - 2, top - 4, x_end + 2, bottom + 4, mix(C["card"], C["accent"], 0.16))
-            x = int(left + h / 2)
-            stop = int(x_end - h / 2)
-            while x < stop:
-                self.create_rectangle(x, top, min(x + 3, stop), bottom, outline="",
-                                      fill=mix(C["accent"], C["accent2"], (x - left) / (right - left)))
-                x += 2
-            self.create_oval(left, top, left + h, bottom, fill=C["accent"], outline="")
-            self.create_oval(x_end - h, top, x_end, bottom, outline="",
-                             fill=mix(C["accent"], C["accent2"], frac))
-        elif frac > 0:
-            self.create_oval(left, top, left + h, bottom, fill=C["accent"], outline="")
-        for tier in snap["tiers"]:
-            x = left + (right - left) * tier["amount"] / snap["max"]
-            if tier["amount"] < snap["max"]:
-                self.create_line(x, top - 3, x, bottom + 3, fill=C["bg"], width=3)
-            color = C["good"] if tier["done"] else C["muted"]
-            anchor = "ne" if tier["amount"] >= snap["max"] else "n"
-            self.create_text(x if anchor == "n" else right, bottom + 16, text=fmt(tier["amount"]),
-                             fill=color, anchor=anchor, font=("Segoe UI", 10, "bold"))
+        items = [_rrect(left, top, right - left, h, h / 2.0, C["line"])]
+        if snap["max"] > 0:
+            frac = max(0.0, min(1.0, snap["total"] / snap["max"]))
+            fw = (right - left) * frac
+            if frac > 0:
+                items.append(_rrect(left - 2, top - 4, fw + 4, h + 8, h / 2.0 + 2, C["accent"], 0.22, blur=4))
+            items.append(_clip(left, top, right - left, h, h / 2.0))
+            items.append(_rrect(left, top, fw, h, 0, g=_hgrad(C["accent"], mix(C["accent"], C["accent2"], max(frac, 0.05)))))
+            items.append(_unclip())
+            size = 10 * points
+            for tier in snap["tiers"]:
+                x = left + (right - left) * tier["amount"] / snap["max"]
+                if tier["amount"] < snap["max"]:
+                    items.append(_rect(x - 1.5, top - 3, 3, h + 6, C["bg"]))
+                color = C["good"] if tier["done"] else C["muted"]
+                last = tier["amount"] >= snap["max"]
+                items.append(_text(right if last else x, bottom + 16 + size * 0.6, fmt(tier["amount"]), size, color,
+                                   "right" if last else "center", True))
+        paint_scene(self, {"w": width, "h": 92, "font": "Segoe UI", "items": items}, (26, 24, 30, 255))
 
 
 # ======================= РИСОВАНИЕ СЦЕНЫ В ОКНЕ ПРОГРАММЫ (PILLOW) =======================
