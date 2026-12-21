@@ -1,5 +1,5 @@
 @echo off
-rem Donation Tools Transitions - install for OBS Studio (Windows)
+rem DINIK Transitions - install for OBS Studio (Windows)
 rem Close OBS before running this file.
 set "DEST=%ProgramData%\obs-studio\plugins\dt-transitions"
 echo Installing to: %DEST%
@@ -12,5 +12,5 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Done. Start OBS and check Scene Transitions: "+" - "Donation Tools Effect".
+echo Done. Start OBS and check Scene Transitions: "+" - "DINIK Transitions".
 pause

@@ -7,6 +7,8 @@ uniform texture2d tex_b;
 uniform float prog;
 uniform float mode;
 uniform float2 size;
+// visible part of the picture (x, y, width, height in texture coords); 3D effects turn around its centre
+uniform float4 box;
 
 sampler_state texSampler {
 	Filter    = Linear;
@@ -40,6 +42,16 @@ float4 sampA(float2 uv)
 float4 sampB(float2 uv)
 {
 	return tex_b.Sample(texSampler, uv) * inside(uv);
+}
+
+float4 boxA(float2 uv)
+{
+	return tex_a.Sample(texSampler, box.xy + uv * box.zw) * inside(uv);
+}
+
+float4 boxB(float2 uv)
+{
+	return tex_b.Sample(texSampler, box.xy + uv * box.zw) * inside(uv);
 }
 
 float4 over(float4 top, float4 bottom)
@@ -95,43 +107,56 @@ float4 flip_card(float2 sp, float alpha_rot, float aspect, float dist, float axi
 	float pu = c * t * along + s * (t * dist - dist);
 	float pv = t * other;
 	float2 uv = (axis < 0.5) ? float2(pu / aspect + 0.5, 0.5 - pv) : float2(pv / aspect + 0.5, 0.5 - pu);
-	float4 col = (is_b > 0.5) ? sampB(uv) : sampA(uv);
+	float4 col = (is_b > 0.5) ? boxB(uv) : boxA(uv);
 	float shade = 0.55 + 0.45 * abs(c);
 	return float4(col.rgb * shade, col.a) * valid;
 }
 
-// Cube: front face is A, right face is B; the cube turns 90 degrees.
-float4 cube_color(float2 sp, float e, float aspect)
+// Cube in four directions. q = coordinate along the motion (positive towards the side the new
+// face comes from), r = the other coordinate. vertical/rev choose how face coords map to the texture.
+float2 face_uv(float f, float g, float vertical, float rev)
 {
+	float ff = (rev > 0.5) ? 1.0 - f : f;
+	return (vertical > 0.5) ? float2(0.5 + g, ff) : float2(ff, 0.5 - g);
+}
+
+float4 cube_color(float2 sp, float e, float aspect, float vertical, float rev)
+{
+	float ext = (vertical > 0.5) ? 1.0 : aspect;
+	float oext = (vertical > 0.5) ? aspect : 1.0;
+	float raw_q = (vertical > 0.5) ? -sp.y : sp.x;
+	float q = (rev > 0.5) ? -raw_q : raw_q;
+	float r = (vertical > 0.5) ? sp.x : sp.y;
+
 	float phi = e * 1.5707963;
-	float dist = 1.5 * aspect;
-	float hz = aspect * 0.5;
-	float hx = aspect * 0.5;
+	float dist = 1.5 * max(aspect, 1.0);
+	float hz = ext * 0.5;
+	float hx = ext * 0.5;
 	float cp = cos(phi);
 	float sn = sin(phi);
 	float ow = -dist - hz;
 	float lox = ow * (-sn);
 	float loz = ow * cp;
-	float ldx = sp.x * cp - dist * sn;
-	float ldz = sp.x * sn + dist * cp;
-	float ldy = sp.y;
+	float ldx = q * cp - dist * sn;
+	float ldz = q * sn + dist * cp;
+	float ldy = r;
 
 	float szA = max(ldz, 0.00001);
 	float tA = (-hz - loz) / szA;
-	float2 uvA = float2((lox + tA * ldx + hx) / (2.0 * hx), 0.5 - tA * ldy);
+	float2 uvA = face_uv((lox + tA * ldx + hx) / ext, tA * ldy / oext, vertical, rev);
 	float okA = step(0.00001, ldz) * step(0.0, tA) * inside(uvA);
 
 	float szB = min(ldx, -0.00001);
 	float tB = (hx - lox) / szB;
-	float2 uvB = float2((loz + tB * ldz + hz) / (2.0 * hz), 0.5 - tB * ldy);
+	float2 uvB = face_uv((loz + tB * ldz + hz) / ext, tB * ldy / oext, vertical, rev);
 	float okB = step(ldx, -0.00001) * step(0.0, tB) * inside(uvB);
 
 	float bFirst = step(tB, tA);
 	float useB = okB * (1.0 - okA * (1.0 - bFirst));
 	float useA = okA * (1.0 - useB);
 
-	float4 ca = tex_a.Sample(texSampler, uvA);
-	float4 cb = tex_b.Sample(texSampler, uvB);
+	float4 ca = tex_a.Sample(texSampler, box.xy + uvA * box.zw);
+	float4 cb = tex_b.Sample(texSampler, box.xy + uvB * box.zw);
 	float4 ra = float4(ca.rgb * lerp(1.0, 0.5, e), ca.a);
 	float4 rb = float4(cb.rgb * lerp(0.5, 1.0, e), cb.a);
 	return ra * useA + rb * useB;
@@ -142,10 +167,32 @@ float4 PSMain(VertData v_in) : TARGET
 	float2 uv = v_in.uv;
 	float p = saturate(prog);
 	float aspect = size.x / size.y;
-	float2 sp = float2((uv.x - 0.5) * aspect, 0.5 - uv.y);
+	// coordinates relative to the visible box
+	float2 luv = (uv - box.xy) / box.zw;
+	float la = aspect * box.z / box.w;
+	float2 sp = float2((luv.x - 0.5) * la, 0.5 - luv.y);
 	float4 outc = float4(0.0, 0.0, 0.0, 0.0);
 
-	if (mode < 0.5) {
+	// effect numbers: 6,13,14,15 = cube left/right/up/down; 7,11,8,12 = flip right/left/up/down
+	bool is_cube = (mode > 5.5 && mode < 6.5) || mode > 12.5;
+	bool is_flip = (mode > 6.5 && mode < 8.5) || (mode > 10.5 && mode < 12.5);
+
+	if (is_cube) {
+		float vertical = (mode > 13.5) ? 1.0 : 0.0;
+		float rev = ((mode > 12.5 && mode < 13.5) || mode > 14.5) ? 1.0 : 0.0;
+		outc = cube_color(sp, ease_io(p), la, vertical, rev);
+	} else if (is_flip) {
+		float e = ease_io(p);
+		float axis = ((mode > 7.5 && mode < 8.5) || (mode > 11.5 && mode < 12.5)) ? 1.0 : 0.0;
+		float dir = (mode > 10.5) ? -1.0 : 1.0;
+		float dist = 2.0 * max(la, 1.0);
+		// the card moves away while turning, so its whole outline stays on screen
+		float2 fp = sp * (1.0 + 0.35 * sin(e * 3.1415927));
+		if (e < 0.5)
+			outc = flip_card(fp, dir * e * 3.1415927, la, dist, axis, 0.0);
+		else
+			outc = flip_card(fp, dir * (e - 1.0) * 3.1415927, la, dist, axis, 1.0);
+	} else if (mode < 0.5) {
 		// 0 slide left
 		float e = ease_io(p);
 		outc = over(sampB(uv - float2(1.0 - e, 0.0)), sampA(uv + float2(e, 0.0)));
@@ -170,21 +217,9 @@ float4 PSMain(VertData v_in) : TARGET
 		float e = ease_out(p);
 		float sa = 1.0 + 0.3 * e;
 		float sb = 0.7 + 0.3 * e;
-		float2 ua = float2(0.5, 0.5) + (uv - float2(0.5, 0.5)) / sa;
-		float2 ub = float2(0.5, 0.5) + (uv - float2(0.5, 0.5)) / sb;
-		outc = sampA(ua) * (1.0 - e) + sampB(ub) * e;
-	} else if (mode < 6.5) {
-		// 6 cube
-		outc = cube_color(sp, ease_io(p), aspect);
-	} else if (mode < 8.5) {
-		// 7 flip around vertical axis, 8 around horizontal axis
-		float e = ease_io(p);
-		float axis = (mode < 7.5) ? 0.0 : 1.0;
-		float dist = 2.0 * max(aspect, 1.0);
-		if (e < 0.5)
-			outc = flip_card(sp, e * 3.1415927, aspect, dist, axis, 0.0);
-		else
-			outc = flip_card(sp, (e - 1.0) * 3.1415927, aspect, dist, axis, 1.0);
+		float2 ua = float2(0.5, 0.5) + (luv - float2(0.5, 0.5)) / sa;
+		float2 ub = float2(0.5, 0.5) + (luv - float2(0.5, 0.5)) / sb;
+		outc = boxA(ua) * (1.0 - e) + boxB(ub) * e;
 	} else if (mode < 9.5) {
 		// 9 blur dissolve
 		float e = smoothstep(0.0, 1.0, p);
@@ -206,6 +241,29 @@ float4 PSMain(VertData v_in) : TARGET
 		outc = over(sampB(uv + float2(0.0, 1.0 - e)), sampA(uv) * keep);
 	}
 	return outc;
+}
+
+// Writes the highest alpha of both pictures found in each cell of a 128x128 grid
+// (the plugin reads it back to find where the visible content is).
+float4 PSAlpha(VertData v_in) : TARGET
+{
+	float m = 0.0;
+	for (float i = 0.0; i < 8.0; i += 1.0) {
+		for (float j = 0.0; j < 8.0; j += 1.0) {
+			float2 uv = v_in.uv + (float2(i, j) / 8.0 - float2(0.4375, 0.4375)) / 128.0;
+			m = max(m, max(tex_a.Sample(texSampler, uv).a, tex_b.Sample(texSampler, uv).a));
+		}
+	}
+	return float4(m, m, m, 1.0);
+}
+
+technique AlphaBox
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSAlpha(v_in);
+	}
 }
 
 technique DT
