@@ -1,7 +1,8 @@
-# Convert the OBS effect to plain HLSL (the way libobs-d3d11 sees it) for an fxc compile check.
+# Same token replacements as libobs-d3d11 (ShaderProcessor::BuildString), for an fxc compile check.
 import re
 s = open("data/dt_transition.effect", encoding="utf-8").read()
-s = re.sub(r"sampler_state\s+texSampler\s*\{.*?\};", "SamplerState texSampler;", s, flags=re.S)
-s = s.replace(": TARGET", ": SV_Target").replace("float4 pos : POSITION;", "float4 pos : SV_Position;")
+for word, new in (("POSITION", "SV_Position"), ("TARGET", "SV_Target"),
+                  ("texture2d", "Texture2D"), ("sampler_state", "SamplerState")):
+    s = re.sub(r"\b%s\b" % word, new, s)
 s = s[: s.index("technique DT")]
-open("dt_check.hlsl", "w", encoding="ascii").write(s)
+open("dt_check.hlsl", "w", encoding="ascii").write("static const bool obs_glsl_compile = false;\n" + s)
