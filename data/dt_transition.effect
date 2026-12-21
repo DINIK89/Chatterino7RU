@@ -1,5 +1,5 @@
-// Donation Tools Transitions: 11 эффектов появления/исчезновения в одном шейдере.
-// A - то, что уходит, B - то, что приходит. Цвета предумножены на альфу (так хранит их OBS).
+// Donation Tools Transitions: 11 transition effects in one shader.
+// A = outgoing, B = incoming. Colors are premultiplied by alpha (the way OBS stores them).
 
 uniform float4x4 ViewProj;
 uniform texture2d tex_a;
@@ -81,8 +81,8 @@ float bounce_out(float x)
 	return r;
 }
 
-// Карточка, повёрнутая вокруг вертикальной (axis=0) или горизонтальной (axis=1) оси.
-// Выборка текстуры без ветвлений (так надёжно для Direct3D); мимо карточки - (0,0,0,0).
+// Card rotated around the vertical (axis=0) or horizontal (axis=1) axis.
+// Texture sampling without branching (safe for Direct3D); outside the card: (0,0,0,0).
 float4 flip_card(float2 sp, float alpha_rot, float aspect, float dist, float axis, float is_b)
 {
 	float c = cos(alpha_rot);
@@ -100,7 +100,7 @@ float4 flip_card(float2 sp, float alpha_rot, float aspect, float dist, float axi
 	return float4(col.rgb * shade, col.a) * valid;
 }
 
-// Куб: лицевая грань A и правая грань B, камера смотрит на куб, он поворачивается на 90 градусов.
+// Cube: front face is A, right face is B; the cube turns 90 degrees.
 float4 cube_color(float2 sp, float e, float aspect)
 {
 	float phi = e * 1.5707963;
@@ -146,27 +146,27 @@ float4 PSMain(VertData v_in) : TARGET
 	float4 outc = float4(0.0, 0.0, 0.0, 0.0);
 
 	if (mode < 0.5) {
-		// слайд влево
+		// 0 slide left
 		float e = ease_io(p);
 		outc = over(sampB(uv - float2(1.0 - e, 0.0)), sampA(uv + float2(e, 0.0)));
 	} else if (mode < 1.5) {
-		// слайд вправо
+		// 1 slide right
 		float e = ease_io(p);
 		outc = over(sampB(uv + float2(1.0 - e, 0.0)), sampA(uv - float2(e, 0.0)));
 	} else if (mode < 2.5) {
-		// слайд вверх
+		// 2 slide up
 		float e = ease_io(p);
 		outc = over(sampB(uv - float2(0.0, 1.0 - e)), sampA(uv + float2(0.0, e)));
 	} else if (mode < 3.5) {
-		// слайд вниз
+		// 3 slide down
 		float e = ease_io(p);
 		outc = over(sampB(uv + float2(0.0, 1.0 - e)), sampA(uv - float2(0.0, e)));
 	} else if (mode < 4.5) {
-		// плавное растворение
+		// 4 smooth fade
 		float e = ease_io(p);
 		outc = lerp(sampA(uv), sampB(uv), e);
 	} else if (mode < 5.5) {
-		// приближение: старое растёт и тает, новое вырастает из меньшего
+		// 5 zoom: old grows and fades, new grows from smaller
 		float e = ease_out(p);
 		float sa = 1.0 + 0.3 * e;
 		float sb = 0.7 + 0.3 * e;
@@ -174,10 +174,10 @@ float4 PSMain(VertData v_in) : TARGET
 		float2 ub = float2(0.5, 0.5) + (uv - float2(0.5, 0.5)) / sb;
 		outc = sampA(ua) * (1.0 - e) + sampB(ub) * e;
 	} else if (mode < 6.5) {
-		// куб
+		// 6 cube
 		outc = cube_color(sp, ease_io(p), aspect);
 	} else if (mode < 8.5) {
-		// переворот: 7 - вокруг вертикальной оси, 8 - вокруг горизонтальной
+		// 7 flip around vertical axis, 8 around horizontal axis
 		float e = ease_io(p);
 		float axis = (mode < 7.5) ? 0.0 : 1.0;
 		float dist = 2.0 * max(aspect, 1.0);
@@ -186,7 +186,7 @@ float4 PSMain(VertData v_in) : TARGET
 		else
 			outc = flip_card(sp, (e - 1.0) * 3.1415927, aspect, dist, axis, 1.0);
 	} else if (mode < 9.5) {
-		// растворение с размытием
+		// 9 blur dissolve
 		float e = smoothstep(0.0, 1.0, p);
 		float radius = sin(p * 3.1415927) * 0.05;
 		float4 sa = float4(0.0, 0.0, 0.0, 0.0);
@@ -200,7 +200,7 @@ float4 PSMain(VertData v_in) : TARGET
 		}
 		outc = lerp(sa / 24.0, sb / 24.0, e);
 	} else {
-		// падение с отскоком: новое падает сверху, старое уходит в конце
+		// 10 drop with bounce: new falls from above, old fades out at the end
 		float e = bounce_out(p);
 		float keep = 1.0 - smoothstep(0.8, 1.0, p);
 		outc = over(sampB(uv + float2(0.0, 1.0 - e)), sampA(uv) * keep);
