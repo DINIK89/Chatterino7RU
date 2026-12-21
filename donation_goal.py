@@ -1860,10 +1860,10 @@ class BansManager:
                 return "%s в списке защищённых (%s)" % (nick, title if title == "VIP" else title.lower())
         return None
 
-    def decide(self, event, fetch=True):
+    def decide(self, event, fetch=True, force=False):
         """None - обычный донат. Иначе словарь с action: ban / unban / skip."""
         d = self.d
-        if not d["enabled"]:
+        if not d["enabled"] and not force:
             return None
         parsed = parse_command(event.get("message", ""), split_words(d["ban_words"]), split_words(d["unban_words"]),
                                d.get("smart_forms", True), split_words(d["immunity_words"]))
@@ -2371,6 +2371,7 @@ EN = {
 "Копировать Redirect URL": "Copy Redirect URL",
 "Не отстранять ": "Do not ban ",
 "Проверить": "Check",
+"▶  Провести тест": "▶  Run test",
 "Показать карточку в OBS": "Show card in OBS",
 "Показать 3 карточки": "Show 3 cards",
 "Источники → «+» → Браузер → «Локальный файл» и путь (размер источника, например, 700 × 600):": "Sources → \"+\" → Browser → \"Local file\" and the path (source size e.g. 700 × 600):",
@@ -4009,6 +4010,9 @@ class App:
             self.log(item[1])
         elif kind == "bans":
             self.refresh_bans()
+        elif kind == "testresult":
+            good = item[1].startswith(("ОТСТРАНЁН", "ПРОДЛЕНО", "РАЗБАН", "ИММУНИТЕТ"))
+            self.test_result.configure(text=item[1], text_color=C["good"] if good else C["warn"])
         elif kind == "nicks":
             if getattr(self, "nick_popup", None) is not None or item[2]:
                 self.draw_nicks(item[1], item[2])
@@ -4306,6 +4310,34 @@ class App:
             text = "Разбанит %s." % action["nick"]
         self.test_result.configure(text="Проверка: " + text, text_color=C["good"] if good else C["warn"])
         self.log("Проверка: " + text)
+
+    def run_test(self):
+        """Полный тестовый донат: те же шаги, что у настоящего (решение, Twitch, карточка в OBS)."""
+        try:
+            amount = float(self.test_amount.get().replace(",", ".").replace(" ", ""))
+        except ValueError:
+            self.log("Тест: сумма должна быть числом.")
+            return
+        message = self.test_message.get()
+        if not self.bans.d["dry_run"]:
+            if not self.dialog("Тест без «тестового режима»",
+                               "Тестовый режим выключен: бан реально уйдёт на Twitch. Продолжить?", "Да, провести", "Отмена"):
+                return
+        self.test_result.configure(text="Тест: выполняю…", text_color=C["muted"])
+        event = {"message": message, "amount": amount, "name": "Тест"}
+
+        def work():
+            with self.bans.exec_lock:
+                try:
+                    action = self.bans.decide(event, force=True)
+                    text = self.bans.execute(action) if action else "В тексте нет команды (бан / разбан / иммунитет)."
+                except Exception as problem:
+                    text = "Тест: ошибка %s" % problem
+            self.queue.put(("testresult", text))
+            self.queue.put(("log", "Тест: " + text))
+            self.queue.put(("bans",))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def show_demo_card(self, several=False):
         parsed = parse_command(self.test_message.get(), split_words(self.bans.d["ban_words"]),
@@ -4785,8 +4817,8 @@ class App:
 
         opts = self.section(page2, 3, 0, "Показ и эффекты", span=2)
         check = self.section(page2, 2, 0, "Проверить сообщение", span=2, hint=
-                             "Впиши текст доната и нажми «Проверить»: программа напишет, что бы произошло, и ничего не отправит. "
-                                  "Саму карточку показывает кнопка «Показать в OBS» выше.")
+                             "«Проверить» только пишет, что бы произошло, и ничего не делает. «Провести тест» делает всё по-настоящему: "
+                                  "отстранение (в тестовом режиме без Twitch), карточка в OBS и запись в журнале.")
         row = self.v_row(check, "Текст доната")
         self.test_message = self.entry(row, 260, value="бан vasya, за дело")
         self.test_message.pack(side="left")
@@ -4796,6 +4828,7 @@ class App:
         buttons = ctk.CTkFrame(check, fg_color="transparent")
         buttons.pack(anchor="w", padx=22, pady=(8, 4))
         self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
+        self.button(buttons, "▶  Провести тест", self.run_test, "primary", 170).pack(side="left", padx=(10, 0))
         self.test_result = self.label(check, "", 13, False, C["muted"], wraplength=640, justify="left")
         self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
 
