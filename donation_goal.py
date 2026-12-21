@@ -1449,7 +1449,7 @@ class DonateX:
         events = []
         for item in sorted(body, key=lambda d: d.get("timestamp", "")):
             stamp = (item.get("timestamp") or "")[:19]
-            if item["id"] in seen or stamp < dx["since"]:
+            if item["id"] in seen:
                 continue
             seen.add(item["id"])
             dx["since"] = max(dx["since"], stamp)
@@ -1465,7 +1465,9 @@ class DonateX:
                 "raw_amount": item.get("amount"),
                 "message": item.get("message") or "",
             })
-        dx["seen"] = list(seen)[-300:] if len(seen) > 300 else list(seen)
+        current = [d["id"] for d in body if "id" in d]
+        older = [i for i in dx["seen"] if i not in set(current)][-300:]
+        dx["seen"] = older + current
         if events:
             self.store.save()
         return events, "подключено"
@@ -3954,27 +3956,28 @@ class App:
 
     def on_donation(self, source, event):
         name = self.providers[source].name
+        if self.bans.d["enabled"] and event.get("message"):
+            threading.Thread(target=self.run_ban_action, args=(event,), daemon=True).start()
         if event["amount"] is None:
             self.log("%s: %s прислал %s %s, но для этой валюты не задан курс. Добавьте её в «rates» файла "
                      "goal_data.json - сумма не засчитана." % (name, event["name"], event["raw_amount"],
                                                                event["currency"]))
             return
-        new_tiers = self.goal.add(event["amount"])
         symbol = self.store.data["settings"]["symbol"]
         message = (" «%s»" % event["message"][:60]) if event["message"] else ""
         self.log("%s: %s - %s %s%s" % (name, event["name"], fmt(event["amount"]), symbol, message))
+        new_tiers = self.goal.add(event["amount"])
         for tier in new_tiers:
             self.log("ЦЕЛЬ ДОСТИГНУТА: %s (%s %s)" % (tier["name"], fmt(tier["amount"]), symbol))
             self.root.bell()
-        if self.bans.d["enabled"] and event.get("message"):
-            threading.Thread(target=self.run_ban_action, args=(event,), daemon=True).start()
         self.after_change()
 
     def run_ban_action(self, event):
         with self.bans.exec_lock:  # донаты обрабатываются по одному, иначе два бана одного ника пройдут сразу
             try:
                 action = self.bans.decide(event)
-                text = self.bans.execute(action) if action else None
+                text = self.bans.execute(action) if action else (
+                    "Отстранения: в донате от %s нет команды - «%s»" % (event.get("name", ""), event["message"][:60]))
             except Exception as problem:  # сеть и API не должны ронять программу
                 text = "Отстранения: ошибка %s" % problem
         if text:
@@ -3985,21 +3988,30 @@ class App:
         try:
             while True:
                 item = self.queue.get_nowait()
-                kind = item[0]
-                if kind == "status":
-                    self.set_status(item[1], item[2])
-                elif kind == "donation":
-                    self.on_donation(item[1], item[2])
-                elif kind == "log":
-                    self.log(item[1])
-                elif kind == "bans":
-                    self.refresh_bans()
-                elif kind == "nicks":
-                    if getattr(self, "nick_popup", None) is not None or item[2]:
-                        self.draw_nicks(item[1], item[2])
+                try:
+                    self.handle_queue_item(item)
+                except Exception as problem:  # одна ошибка не должна навсегда остановить приём донатов
+                    try:
+                        self.log("Ошибка обработки (%s): %s" % (item[0], problem))
+                    except Exception:
+                        pass
         except queue.Empty:
             pass
         self.root.after(300, self.process_queue)
+
+    def handle_queue_item(self, item):
+        kind = item[0]
+        if kind == "status":
+            self.set_status(item[1], item[2])
+        elif kind == "donation":
+            self.on_donation(item[1], item[2])
+        elif kind == "log":
+            self.log(item[1])
+        elif kind == "bans":
+            self.refresh_bans()
+        elif kind == "nicks":
+            if getattr(self, "nick_popup", None) is not None or item[2]:
+                self.draw_nicks(item[1], item[2])
 
     def poll_loop(self, key):
         provider = self.providers[key]
