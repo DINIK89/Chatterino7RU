@@ -1,0 +1,218 @@
+// Donation Tools Transitions: 11 эффектов появления/исчезновения в одном шейдере.
+// A - то, что уходит, B - то, что приходит. Цвета предумножены на альфу (так хранит их OBS).
+
+uniform float4x4 ViewProj;
+uniform texture2d tex_a;
+uniform texture2d tex_b;
+uniform float prog;
+uniform float mode;
+uniform float2 size;
+
+sampler_state texSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float inside(float2 uv)
+{
+	return step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+}
+
+float4 sampA(float2 uv)
+{
+	return tex_a.Sample(texSampler, uv) * inside(uv);
+}
+
+float4 sampB(float2 uv)
+{
+	return tex_b.Sample(texSampler, uv) * inside(uv);
+}
+
+float4 over(float4 top, float4 bottom)
+{
+	return top + bottom * (1.0 - top.a);
+}
+
+float ease_io(float x)
+{
+	float r = 1.0 - pow(2.0 * (1.0 - x), 3.0) * 0.5;
+	float l = 4.0 * x * x * x;
+	return (x < 0.5) ? l : r;
+}
+
+float ease_out(float x)
+{
+	float k = 1.0 - x;
+	return 1.0 - k * k * k;
+}
+
+float bounce_out(float x)
+{
+	float n1 = 7.5625;
+	float d1 = 2.75;
+	float a = n1 * x * x;
+	float x2 = x - 1.5 / d1;
+	float b = n1 * x2 * x2 + 0.75;
+	float x3 = x - 2.25 / d1;
+	float c = n1 * x3 * x3 + 0.9375;
+	float x4 = x - 2.625 / d1;
+	float d = n1 * x4 * x4 + 0.984375;
+	float r = d;
+	if (x < 2.5 / d1)
+		r = c;
+	if (x < 2.0 / d1)
+		r = b;
+	if (x < 1.0 / d1)
+		r = a;
+	return r;
+}
+
+// Карточка, повёрнутая вокруг вертикальной (axis=0) или горизонтальной (axis=1) оси.
+// Выборка текстуры без ветвлений (так надёжно для Direct3D); мимо карточки - (0,0,0,0).
+float4 flip_card(float2 sp, float alpha_rot, float aspect, float dist, float axis, float is_b)
+{
+	float c = cos(alpha_rot);
+	float s = sin(alpha_rot);
+	float along = (axis < 0.5) ? sp.x : sp.y;
+	float other = (axis < 0.5) ? sp.y : sp.x;
+	float den = dist * c - along * s;
+	float valid = step(0.0001, den);
+	float t = dist * c / max(den, 0.0001);
+	float pu = c * t * along + s * (t * dist - dist);
+	float pv = t * other;
+	float2 uv = (axis < 0.5) ? float2(pu / aspect + 0.5, 0.5 - pv) : float2(pv / aspect + 0.5, 0.5 - pu);
+	float4 col = (is_b > 0.5) ? sampB(uv) : sampA(uv);
+	float shade = 0.55 + 0.45 * abs(c);
+	return float4(col.rgb * shade, col.a) * valid;
+}
+
+// Куб: лицевая грань A и правая грань B, камера смотрит на куб, он поворачивается на 90 градусов.
+float4 cube_color(float2 sp, float e, float aspect)
+{
+	float phi = e * 1.5707963;
+	float dist = 1.5 * aspect;
+	float hz = aspect * 0.5;
+	float hx = aspect * 0.5;
+	float cp = cos(phi);
+	float sn = sin(phi);
+	float ow = -dist - hz;
+	float lox = ow * (-sn);
+	float loz = ow * cp;
+	float ldx = sp.x * cp - dist * sn;
+	float ldz = sp.x * sn + dist * cp;
+	float ldy = sp.y;
+
+	float szA = max(ldz, 0.00001);
+	float tA = (-hz - loz) / szA;
+	float2 uvA = float2((lox + tA * ldx + hx) / (2.0 * hx), 0.5 - tA * ldy);
+	float okA = step(0.00001, ldz) * step(0.0, tA) * inside(uvA);
+
+	float szB = min(ldx, -0.00001);
+	float tB = (hx - lox) / szB;
+	float2 uvB = float2((loz + tB * ldz + hz) / (2.0 * hz), 0.5 - tB * ldy);
+	float okB = step(ldx, -0.00001) * step(0.0, tB) * inside(uvB);
+
+	float bFirst = step(tB, tA);
+	float useB = okB * (1.0 - okA * (1.0 - bFirst));
+	float useA = okA * (1.0 - useB);
+
+	float4 ca = tex_a.Sample(texSampler, uvA);
+	float4 cb = tex_b.Sample(texSampler, uvB);
+	float4 ra = float4(ca.rgb * lerp(1.0, 0.5, e), ca.a);
+	float4 rb = float4(cb.rgb * lerp(0.5, 1.0, e), cb.a);
+	return ra * useA + rb * useB;
+}
+
+float4 PSMain(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(prog);
+	float aspect = size.x / size.y;
+	float2 sp = float2((uv.x - 0.5) * aspect, 0.5 - uv.y);
+	float4 outc = float4(0.0, 0.0, 0.0, 0.0);
+
+	if (mode < 0.5) {
+		// слайд влево
+		float e = ease_io(p);
+		outc = over(sampB(uv - float2(1.0 - e, 0.0)), sampA(uv + float2(e, 0.0)));
+	} else if (mode < 1.5) {
+		// слайд вправо
+		float e = ease_io(p);
+		outc = over(sampB(uv + float2(1.0 - e, 0.0)), sampA(uv - float2(e, 0.0)));
+	} else if (mode < 2.5) {
+		// слайд вверх
+		float e = ease_io(p);
+		outc = over(sampB(uv - float2(0.0, 1.0 - e)), sampA(uv + float2(0.0, e)));
+	} else if (mode < 3.5) {
+		// слайд вниз
+		float e = ease_io(p);
+		outc = over(sampB(uv + float2(0.0, 1.0 - e)), sampA(uv - float2(0.0, e)));
+	} else if (mode < 4.5) {
+		// плавное растворение
+		float e = ease_io(p);
+		outc = lerp(sampA(uv), sampB(uv), e);
+	} else if (mode < 5.5) {
+		// приближение: старое растёт и тает, новое вырастает из меньшего
+		float e = ease_out(p);
+		float sa = 1.0 + 0.3 * e;
+		float sb = 0.7 + 0.3 * e;
+		float2 ua = float2(0.5, 0.5) + (uv - float2(0.5, 0.5)) / sa;
+		float2 ub = float2(0.5, 0.5) + (uv - float2(0.5, 0.5)) / sb;
+		outc = sampA(ua) * (1.0 - e) + sampB(ub) * e;
+	} else if (mode < 6.5) {
+		// куб
+		outc = cube_color(sp, ease_io(p), aspect);
+	} else if (mode < 8.5) {
+		// переворот: 7 - вокруг вертикальной оси, 8 - вокруг горизонтальной
+		float e = ease_io(p);
+		float axis = (mode < 7.5) ? 0.0 : 1.0;
+		float dist = 2.0 * max(aspect, 1.0);
+		if (e < 0.5)
+			outc = flip_card(sp, e * 3.1415927, aspect, dist, axis, 0.0);
+		else
+			outc = flip_card(sp, (e - 1.0) * 3.1415927, aspect, dist, axis, 1.0);
+	} else if (mode < 9.5) {
+		// растворение с размытием
+		float e = smoothstep(0.0, 1.0, p);
+		float radius = sin(p * 3.1415927) * 0.05;
+		float4 sa = float4(0.0, 0.0, 0.0, 0.0);
+		float4 sb = float4(0.0, 0.0, 0.0, 0.0);
+		for (float i = 0.0; i < 24.0; i += 1.0) {
+			float ang = i * 2.3999632;
+			float rad = sqrt((i + 0.5) / 24.0) * radius;
+			float2 o = float2(cos(ang) / aspect * rad, sin(ang) * rad);
+			sa += tex_a.Sample(texSampler, uv + o);
+			sb += tex_b.Sample(texSampler, uv + o);
+		}
+		outc = lerp(sa / 24.0, sb / 24.0, e);
+	} else {
+		// падение с отскоком: новое падает сверху, старое уходит в конце
+		float e = bounce_out(p);
+		float keep = 1.0 - smoothstep(0.8, 1.0, p);
+		outc = over(sampB(uv + float2(0.0, 1.0 - e)), sampA(uv) * keep);
+	}
+	return outc;
+}
+
+technique DT
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSMain(v_in);
+	}
+}

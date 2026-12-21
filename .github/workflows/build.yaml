@@ -1,0 +1,41 @@
+name: Build Donation Tools Transitions
+
+on:
+  push:
+    branches: [obs-transitions]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake --preset windows-x64
+
+      - name: Build
+        run: cmake --build --preset windows-x64 --config RelWithDebInfo
+
+      - name: Install
+        run: cmake --install build_x64 --config RelWithDebInfo --prefix "${{ github.workspace }}/release"
+
+      - name: Make package (new and legacy OBS layouts)
+        shell: pwsh
+        run: |
+          $name = "dt-transitions"
+          $src = "$env:GITHUB_WORKSPACE/release/$name"
+          Get-ChildItem -Recurse $src | Select-Object FullName
+          $out = "$env:GITHUB_WORKSPACE/dist/$name"
+          New-Item -ItemType Directory -Force "$out/bin/64bit" | Out-Null
+          Copy-Item "$src/bin/64bit/$name.dll" "$out/bin/64bit/$name.dll"
+          Copy-Item "$src/bin/64bit/$name.dll" "$out/$name.dll"
+          Copy-Item -Recurse "$src/data" "$out/data"
+          Copy-Item "$env:GITHUB_WORKSPACE/install/install.bat" "$env:GITHUB_WORKSPACE/dist/install.bat"
+          Copy-Item "$env:GITHUB_WORKSPACE/install/README.txt" "$env:GITHUB_WORKSPACE/dist/README.txt"
+          Get-ChildItem -Recurse "$env:GITHUB_WORKSPACE/dist" | Select-Object FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dt-transitions-windows-x64
+          path: dist
