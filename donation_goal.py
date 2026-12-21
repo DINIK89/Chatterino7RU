@@ -68,6 +68,7 @@ DEFAULT_DATA = {
         "dx_client_secret": "",
         "poll_seconds": 10,
         "lang": "ru",
+        "ui_scale": 100,
         "count_test": False,
         # Курсы к рублю для DonationAlerts (DonateX присылает сумму в рублях сам).
         # Пример: "USD": 90. Валюта без курса не засчитывается, а попадает в журнал.
@@ -1473,7 +1474,7 @@ class DonateX:
         return events, "подключено"
 
 
-CALLBACK_PAGE = """<!doctype html><meta charset="utf-8"><title>Донат-цель</title>
+CALLBACK_PAGE = """<!doctype html><meta charset="utf-8"><title>Donation Tools</title>
 <body style="font-family:Segoe UI,Arial,sans-serif;background:#0d0c10;color:#f1ecf7;text-align:center;padding-top:90px">
 <h2 id="m">Готово, можно закрыть эту вкладку и вернуться в программу.</h2>
 <script>
@@ -2130,6 +2131,15 @@ class BansManager:
 # ======================= ЯЗЫК =======================
 
 EN = {
+"Общие": "General",
+"Общие настройки": "General settings",
+"Размер интерфейса": "Interface size",
+"Делает крупнее шрифты и элементы всей программы. 100% - как настроено в Windows. Блоки внутри окна сами перестраиваются под его ширину: широкое окно - колонки рядом.": "Makes fonts and controls of the whole app larger. 100% = your Windows setting. Blocks rearrange to the window width: a wide window shows columns side by side.",
+"О программе": "About",
+"Версия": "Version",
+"сборка от": "build of",
+"Цель по донатам с DonationAlerts и DonateX для OBS и отстранения в чате Twitch за донаты.": "Donation goal from DonationAlerts and DonateX for OBS, plus Twitch chat timeouts for donations.",
+"Разработана dinik при помощи Claude (Anthropic).": "Made by dinik with the help of Claude (Anthropic).",
 "Следующая цель": "Next goal",
 "Все цели достигнуты!": "All goals reached!",
 "Цель стрима": "Stream goal",
@@ -2375,7 +2385,7 @@ EN = {
 "Показать карточку в OBS": "Show card in OBS",
 "Показать 3 карточки": "Show 3 cards",
 "Источники → «+» → Браузер → «Локальный файл» и путь (размер источника, например, 700 × 600):": "Sources → \"+\" → Browser → \"Local file\" and the path (source size e.g. 700 × 600):",
-"По одной (карточки сменяют друг друга)": "One at a time (cards replace each other)",
+"По одной (сменяют друг друга)": "One at a time (cards replace each other)",
 "Все сразу (в ряд)": "All at once (in a row)",
 "«Менять каждые» - как часто карточка сменяется на следующую. «Время эффекта» - сколько длится сам переход: чем меньше, тем быстрее.": "\"Switch every\" is how often a card changes to the next. \"Effect time\" is how long the transition lasts: smaller is faster.",
 "Аноним": "Anonymous",
@@ -2581,6 +2591,21 @@ def mix(c1, c2, t):
     a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
     b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+APP_VERSION = "2.0"
+APP_DATE = "21.12.2026"
+
+
+def system_dpi_scale():
+    """Во сколько раз Windows увеличила интерфейс (125% -> 1.25). Вне Windows - 1."""
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            return max(1.0, min(3.0, ctypes.windll.user32.GetDpiForSystem() / 96.0))
+        except Exception:
+            return 1.0
+    return 1.0
 
 
 def font(size, bold=False):
@@ -3022,12 +3047,15 @@ class ScenePreview(tk.Canvas):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Донат-цель для OBS")
-        root.geometry("1180x800")
-        root.minsize(1020, 720)
+        root.title("Donation Tools")
         root.configure(fg_color=C["bg"])
 
         self.store = Store()
+        self.base_dpi = system_dpi_scale()
+        self.ui_factor = 1.0
+        self.apply_ui_scale(self.store.data["settings"].get("ui_scale", 100), resize=False)
+        root.geometry("1180x800")
+        root.minsize(760, 560)
         self.goal = Goal(self.store)
         self.providers = {"da": DonationAlerts(self.store), "dx": DonateX(self.store)}
         self.bans = BansManager(self.store)
@@ -3045,6 +3073,7 @@ class App:
         self.build_home()
         self.build_goals()
         self.build_connections()
+        self.build_settings()
         self.swatches = {}
         self.view_swatches = {}
         self.v_menus = {}
@@ -3087,8 +3116,8 @@ class App:
             options["width"] = width
         return ctk.CTkButton(parent, **options)
 
-    def entry(self, parent, width=200, placeholder="", show=None, value=""):
-        widget = ctk.CTkEntry(parent, width=width, height=38, corner_radius=10, border_width=1,
+    def entry(self, parent, width=200, placeholder="", show=None, value="", justify="left"):
+        widget = ctk.CTkEntry(parent, width=width, height=38, corner_radius=10, border_width=1, justify=justify,
                               fg_color=C["card2"], border_color=C["line"], text_color=C["text"],
                               placeholder_text=placeholder, placeholder_text_color=C["muted"],
                               font=font(13), show=show)
@@ -3109,13 +3138,12 @@ class App:
         side.grid_propagate(False)
         side.grid_columnconfigure(0, weight=1)
 
-        self.label(side, "●  Donation Tools", 19, True).grid(row=0, column=0, sticky="w", padx=22, pady=(24, 0))
-        self.label(side, "для OBS", 12, False, C["muted"]).grid(row=1, column=0, sticky="w", padx=44, pady=(0, 10))
+        side.grid_rowconfigure(0, minsize=14)
 
         items = (("home", "⌂", "Главная"),
                  ("#", "DONATION GOAL"), ("goals", "◎", "Цели"), ("view", "◐", "Вид и OBS"),
                  ("#", "BANS"), ("bans", "⛔", "Правила"), ("bancard", "▣", "Карточка в OBS"),
-                 ("#", "НАСТРОЙКИ"), ("connections", "⇄", "Подключения"))
+                 ("#", "НАСТРОЙКИ"), ("settings", "⚙", "Общие"), ("connections", "⇄", "Подключения"))
         row_no = 2
         for item in items:
             if item[0] == "#":
@@ -3184,6 +3212,7 @@ class App:
 
     def show_page(self, name):
         titles = {"home": "Главная", "goals": "Цели", "connections": "Подключения", "view": "Вид и OBS",
+                  "settings": "Общие настройки",
                   "bans": "Правила отстранений", "bancard": "Карточка отстранения в OBS"}
         if name in ("bans", "bancard") and not self.bans_built:
             self.bans_built = True
@@ -3450,11 +3479,26 @@ class App:
         self.store.save()
         self.refresh_scene()
 
+    LABEL_W = 200
+    CTRL_W = 440
+
     def v_row(self, parent, title):
+        """Строка настройки: подпись фиксированной ширины слева, органы управления справа ровной колонкой."""
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", padx=22, pady=4)
-        self.label(row, title, 13, False, C["muted"], width=150, anchor="w").pack(side="left")
-        return row
+        self.label(row, title, 13, False, C["muted"], width=self.LABEL_W, anchor="w").pack(side="left")
+        ctrl = ctk.CTkFrame(row, fg_color="transparent", width=self.CTRL_W, height=40)
+        ctrl.pack(side="left")
+        ctrl.pack_propagate(False)
+
+        def fit(event):
+            wanted = max(140, min(self.CTRL_W, int(event.width / self.ui_factor) - self.LABEL_W - 8))
+            if abs(wanted - getattr(ctrl, "_w_last", 0)) > 2:
+                ctrl._w_last = wanted
+                ctrl.configure(width=wanted)
+
+        row.bind("<Configure>", fit)
+        return ctrl
 
     def v_option(self, parent, title, key, choices):
         choices = [(v, tr(l)) for v, l in choices]
@@ -3467,7 +3511,7 @@ class App:
                                  text_color=C["text"], font=font(13), dropdown_font=font(13),
                                  command=lambda label: self.vset(key, by_label[label]))
         menu.set(dict((value, label) for value, label in choices).get(current, choices[0][1]))
-        menu.pack(side="left")
+        menu.pack(side="left", fill="x", expand=True)
         self.v_menus[key] = menu
 
     def v_slider(self, parent, title, key, low, high, ext=None):
@@ -3475,10 +3519,7 @@ class App:
         top = ext if ext is not None else high * 4
         row = self.v_row(parent, title)
         view = self.store.data["settings"]["view"]
-        box = tk.Entry(row, width=6, justify="center", bg=C["card2"], fg=C["text"], insertbackground=C["text"],
-                       relief="flat", highlightthickness=1, highlightbackground=C["line"],
-                       highlightcolor=C["accent2"], font=("Segoe UI", 11))
-        box.insert(0, str(view[key]))
+        box = self.entry(row, 64, value=str(view[key]), justify="center")
         slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=high - low, width=120,
                                progress_color=C["accent2"], button_color=C["accent"],
                                button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"])
@@ -3506,8 +3547,8 @@ class App:
         slider.configure(command=from_slider)
         slider.set(max(low, min(high, view[key])))
         self.add_stepper(row, box, 1, from_box, "right")
-        box.pack(side="right", ipady=3)
-        slider.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        box.pack(side="right")
+        slider.pack(side="left", fill="x", expand=True, padx=(0, 12))
         box.bind("<Return>", from_box)
         box.bind("<FocusOut>", from_box)
 
@@ -3522,7 +3563,7 @@ class App:
     def v_text(self, parent, title, key):
         row = self.v_row(parent, title)
         field = self.entry(row, 220, value=self.store.data["settings"]["view"][key])
-        field.pack(side="left")
+        field.pack(side="left", fill="x", expand=True)
         field.bind("<KeyRelease>", lambda event: self.vset(key, field.get()))
 
     def v_font(self, parent):
@@ -3535,7 +3576,7 @@ class App:
             row, text=self.store.data["settings"]["view"]["font"], width=220, height=34, anchor="w",
             fg_color=C["card2"], hover_color=C["line"], text_color=C["text"], font=font(13), corner_radius=8,
             command=self.open_font_picker)
-        self.font_button.pack(side="left")
+        self.font_button.pack(side="left", fill="x", expand=True)
 
     def open_font_picker(self):
         """Свой список шрифтов: поиск, прокрутка колесом мыши, тёмный стиль."""
@@ -3667,14 +3708,58 @@ class App:
 
     def section(self, parent, row, column, title, hint=None, span=1):
         card = self.card(parent)
-        card.grid(row=row, column=column, columnspan=span, sticky="nsew", padx=(0, 12) if column == 0 and span == 1
-                  else (0, 0), pady=(0, 12))
+        if getattr(parent, "_is_col", False):
+            card.pack(fill="x", pady=(0, 12))
+        else:
+            card.grid(row=row, column=column, columnspan=span, sticky="nsew", pady=(0, 12),
+                      padx=(0, 12) if column == 0 and span == 1 else (0, 0))
         self.label(card, title, 15, True).pack(anchor="w", padx=22, pady=(16, 6))
         if hint:
-            hl = self.label(card, hint, 12, False, C["muted"], justify="left", wraplength=300)
-            hl.pack(anchor="w", padx=22, pady=(0, 6))
-            card.bind("<Configure>", lambda e, w=hl: w.configure(wraplength=max(180, e.width - 50)))
+            self.label(card, hint, 12, False, C["muted"], justify="left", wraplength=300).pack(
+                anchor="w", padx=22, pady=(0, 6))
+
+        def rewrap(event, c=card):
+            wrap = max(180, int(event.width / self.ui_factor) - 50)
+            for child in c.winfo_children():
+                if isinstance(child, ctk.CTkLabel):
+                    try:
+                        current = int(child.cget("wraplength"))
+                        if current and abs(current - wrap) > 4:
+                            child.configure(wraplength=wrap)
+                    except Exception:
+                        pass
+
+        card.bind("<Configure>", rewrap)
         return card
+
+    def make_pair(self, parent, row):
+        """Две независимые колонки карточек. Окно широкое - стоят рядом, узкое - одна под другой."""
+        pair = ctk.CTkFrame(parent, fg_color="transparent")
+        pair.grid(row=row, column=0, columnspan=2, sticky="ew")
+        left = ctk.CTkFrame(pair, fg_color="transparent")
+        right = ctk.CTkFrame(pair, fg_color="transparent")
+        left._is_col = right._is_col = True
+        state = {"n": 0}
+
+        def arrange(event=None):
+            n = 2 if pair.winfo_width() / self.ui_factor >= 980 else 1
+            if state["n"] == n:
+                return
+            state["n"] = n
+            if n == 2:
+                pair.grid_columnconfigure(0, weight=1, uniform="pair")
+                pair.grid_columnconfigure(1, weight=1, uniform="pair")
+                left.grid(row=0, column=0, columnspan=1, sticky="new", padx=(0, 8))
+                right.grid(row=0, column=1, columnspan=1, sticky="new", padx=(8, 0))
+            else:
+                pair.grid_columnconfigure(0, weight=1, uniform="")
+                pair.grid_columnconfigure(1, weight=0, uniform="")
+                left.grid(row=0, column=0, columnspan=2, sticky="new", padx=0)
+                right.grid(row=1, column=0, columnspan=2, sticky="new", padx=0)
+
+        pair.bind("<Configure>", arrange)
+        arrange()
+        return left, right
 
     def build_view(self):
         page = self.new_page("view")
@@ -3734,7 +3819,8 @@ class App:
             self.button(trow, tr(theme[0]), lambda i=index: self.apply_theme(i), "soft", 60).grid(
                 row=0, column=index, sticky="ew", padx=(0, 8 if index < len(THEMES) - 1 else 0))
 
-        form = self.section(scroll, 1, 0, "Форма и стиль")
+        left, right = self.make_pair(scroll, 1)
+        form = self.section(left, 1, 0, "Форма и стиль")
         self.v_option(form, "Форма", "shape", SHAPES)
         self.v_option(form, "Стиль", "style", STYLES)
         self.v_slider(form, "Ширина, px", "width", 100, 1400, 4000)
@@ -3750,7 +3836,7 @@ class App:
         self.v_switch(form, "Метки ступеней на полосе", "show_ticks")
         ctk.CTkFrame(form, fg_color="transparent", height=10).pack()
 
-        texts = self.section(scroll, 2, 0, "Шрифты и размеры")
+        texts = self.section(left, 2, 0, "Шрифты и размеры")
         self.v_font(texts)
         self.v_option(texts, "Эффект текста", "text_fx", TEXT_FX)
         self.v_slider(texts, "Название", "title_size", 10, 90)
@@ -3764,7 +3850,7 @@ class App:
         self.v_switch(texts, "«Следующая цель» жирным", "next_bold")
         ctk.CTkFrame(texts, fg_color="transparent", height=10).pack()
 
-        where = self.section(scroll, 1, 1, "Что и где показывать",
+        where = self.section(right, 1, 1, "Что и где показывать",
                              "Если два элемента стоят в одном месте, они пишутся рядом. "
                              "Например, «Накоплено» и «Цель» вместе дают «1 200 / 5 000 ₽». "
                              "В круге «Внутри» значит в центре кольца.")
@@ -3778,7 +3864,7 @@ class App:
         self.v_text(where, "Когда все цели готовы", "done_text")
         ctk.CTkFrame(where, fg_color="transparent", height=10).pack()
 
-        colors = self.section(scroll, 2, 1, "Цвета", "«Авто» берёт цвет из основных: текст или подходящий оттенок.")
+        colors = self.section(right, 2, 1, "Цвета", "«Авто» берёт цвет из основных: текст или подходящий оттенок.")
         self.v_color(colors, "Полоса", "bar_color", "settings")
         self.v_color(colors, "Второй цвет градиента", "bar2_color")
         self.v_color(colors, "Подложка полосы", "track_color")
@@ -3791,7 +3877,7 @@ class App:
         self.v_color(colors, "Список ступеней", "list_color")
         ctk.CTkFrame(colors, fg_color="transparent", height=10).pack()
 
-        obs = self.section(scroll, 3, 0, "Подключение к OBS", span=2)
+        obs = self.section(scroll, 2, 0, "Подключение к OBS", span=2)
         self.label(obs, "Источники → «+» → Браузер → поставьте галочку «Локальный файл» и вставьте путь:",
                    12, False, C["muted"]).pack(anchor="w", padx=22, pady=(0, 8))
         path = os.path.join(OVERLAY_DIR, "goal.html")
@@ -4371,7 +4457,7 @@ class App:
                                  command=lambda label: self.b_save(key, by_label[label]))
         current = self.bans.d[key]
         menu.set(next((label for value, label in choices if value == current), choices[0][1]))
-        menu.pack(side="left")
+        menu.pack(side="left", fill="x", expand=True)
 
     def add_stepper(self, row, box, step, commit, side="left"):
         """Две маленькие стрелки ▲▼ рядом с полем числа: прибавить / убавить на шаг."""
@@ -4399,7 +4485,7 @@ class App:
         top = top if top is not None else high
         is_float = isinstance(step, float)
         text_of = lambda n: "%g" % round(n, 2)
-        box = self.entry(row, 64, value=text_of(self.bans.d[key]))
+        box = self.entry(row, 64, value=text_of(self.bans.d[key]), justify="center")
         jobs = self.__dict__.setdefault("_slider_jobs", {})
         holder = {}
 
@@ -4431,12 +4517,13 @@ class App:
                                button_hover_color=mix(C["accent"], "#ffffff", 0.3), fg_color=C["line"],
                                command=lambda v: set_n(low + round((v - low) / float(step)) * step))
             sl.set(max(low, min(high, self.bans.d[key])))
-            sl.pack(side="left")
             holder["sl"] = sl
-        box.pack(side="left", padx=12 if slider else 0)
+        self.add_stepper(row, box, step, from_box, "right")
+        box.pack(side="right")
+        if slider:
+            holder["sl"].pack(side="left", fill="x", expand=True, padx=(0, 12))
         box.bind("<Return>", from_box)
         box.bind("<FocusOut>", from_box)
-        self.add_stepper(row, box, step, from_box)
 
     def b_slider(self, parent, title, key, low, high):
         self.b_num(parent, title, key, low, high, 1)
@@ -4452,8 +4539,8 @@ class App:
 
     def b_field(self, parent, title, key, kind="text", width=220, step=1):
         row = self.v_row(parent, title)
-        field = self.entry(row, width, value=str(self.bans.d[key]))
-        field.pack(side="left")
+        field = self.entry(row, 64 if kind in ("int", "float") else width, value=str(self.bans.d[key]),
+                           justify="center" if kind in ("int", "float") else "left")
 
         def commit(event=None):
             text = field.get().strip()
@@ -4474,7 +4561,10 @@ class App:
         field.bind("<Return>", commit)
         field.bind("<FocusOut>", commit)
         if kind in ("int", "float"):
-            self.add_stepper(row, field, step, commit)
+            self.add_stepper(row, field, step, commit, "right")
+            field.pack(side="right")
+        else:
+            field.pack(side="left", fill="x", expand=True)
         return field, row
 
     # ----- ники из чата: подсказки при вводе и список «Из чата» -----
@@ -4728,8 +4818,9 @@ class App:
         page = self.new_page("bans", scroll=True)
         d = self.bans.d
         page.grid_columnconfigure(0, weight=1)
+        left, right = self.make_pair(page, 0)
 
-        tw = self.section(page, 0, 0, "Twitch", "Через него программа отстраняет людей и берёт аватарки. "
+        tw = self.section(left, 0, 0, "Twitch", "Через него программа отстраняет людей и берёт аватарки. "
                           "Вход нужен один раз: токен продлевается сам. Если не запускать программу около месяца, войдите заново.", span=2)
         self.tw_status = self.label(tw, self.bans.status_text(), 13, True,
                                     status_color(self.bans.status_text()))
@@ -4748,7 +4839,7 @@ class App:
         self.button(redirect_row, "Копировать Redirect URL", lambda: self.copy_text(TW_REDIRECT), "soft", 220).pack(
             side="left")
 
-        rules = self.section(page, 1, 0, "Правила", span=2)
+        rules = self.section(right, 1, 0, "Правила")
         self.b_switch(rules, "Отстранения включены", "enabled")
         self.b_switch(rules, "Тестовый режим (без отправки в Twitch)", "dry_run")
         self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120, 10)
@@ -4756,7 +4847,7 @@ class App:
         self.b_field(rules, "Разбан дороже в", "unban_factor", "float", 120, 0.5)
         row = self.v_row(rules, "Слова команд")
         self.words_button = self.button(row, self.words_caption(), self.open_words_window, "soft", 380)
-        self.words_button.pack(side="left")
+        self.words_button.pack(side="left", fill="x", expand=True)
         self.protected_row(rules)
         for key, title, _url, _scope in PROTECT_GROUPS:
             self.b_switch(rules, "Не отстранять " + (title if title == "VIP" else title.lower()), "protect_" + key)
@@ -4766,7 +4857,7 @@ class App:
                    "подписчики) Twitch сообщает сам; если входили раньше, войдите ещё раз, чтобы дать доступ.", 12, False, C["muted"],
                    justify="left", wraplength=520).pack(anchor="w", padx=22, pady=(4, 16))
 
-        imm = self.section(page, 3, 0, "Иммунитет за донат", span=2,
+        imm = self.section(left, 3, 0, "Иммунитет за донат",
                            hint="Донат «иммунитет ник» на нужную сумму защищает ник от отстранений на время. "
                                 "Кратная сумма продлевает срок: при цене 500 ₽ донат 1000 ₽ даёт два срока (но не больше максимума).")
         self.b_switch(imm, "Иммунитет включён", "immunity_enabled")
@@ -4776,7 +4867,7 @@ class App:
         self.imm_list = ctk.CTkFrame(imm, fg_color="transparent")
         self.imm_list.pack(fill="x", padx=22, pady=(8, 16))
 
-        active = self.section(page, 4, 0, "Сейчас отстранены", span=2)
+        active = self.section(right, 4, 0, "Сейчас отстранены")
         self.bans_list = ctk.CTkFrame(active, fg_color="transparent")
         self.bans_list.pack(fill="x", padx=22, pady=(0, 16))
 
@@ -4815,16 +4906,17 @@ class App:
                    justify="left").pack(anchor="w", pady=(6, 6))
         self.button(side, "▶  Показать в OBS", lambda: self.show_demo_card(True), "primary", 190).pack(anchor="w")
 
-        opts = self.section(page2, 3, 0, "Показ и эффекты", span=2)
-        check = self.section(page2, 2, 0, "Проверить сообщение", span=2, hint=
+        left2, right2 = self.make_pair(page2, 2)
+        opts = self.section(right2, 3, 0, "Показ и эффекты")
+        check = self.section(left2, 2, 0, "Проверить сообщение", hint=
                              "«Проверить» только пишет, что бы произошло, и ничего не делает. «Провести тест» делает всё по-настоящему: "
                                   "отстранение (в тестовом режиме без Twitch), карточка в OBS и запись в журнале.")
         row = self.v_row(check, "Текст доната")
         self.test_message = self.entry(row, 260, value="бан vasya, за дело")
-        self.test_message.pack(side="left")
+        self.test_message.pack(side="left", fill="x", expand=True)
         row = self.v_row(check, "Сумма")
         self.test_amount = self.entry(row, 120, value="500")
-        self.test_amount.pack(side="left")
+        self.test_amount.pack(side="right")
         buttons = ctk.CTkFrame(check, fg_color="transparent")
         buttons.pack(anchor="w", padx=22, pady=(8, 4))
         self.button(buttons, "Проверить", self.test_bans, "soft", 140).pack(side="left")
@@ -4833,7 +4925,7 @@ class App:
         self.test_result.pack(anchor="w", padx=22, pady=(2, 16))
 
 
-        self.b_option(opts, "Показ", "mode", [("rotate", "По одной (карточки сменяют друг друга)"),
+        self.b_option(opts, "Показ", "mode", [("rotate", "По одной (сменяют друг друга)"),
                                              ("row", "Горизонтально (в ряд)"),
                                              ("col", "Вертикально (в столбик)")], 340)
         self.b_num(opts, "Сколько показывать сразу", "visible", 1, 10, 1)
@@ -4886,6 +4978,65 @@ class App:
         image = self.design_image(current, 330, 170, max(0.3, min(2.0, d.get("scale", 100) / 100.0)),
                                   max(0.1, min(1.0, d.get("alpha_all", 100) / 100.0)))
         self.card_preview.configure(image=image)
+
+    def apply_ui_scale(self, percent, resize=True):
+        """Размер интерфейса: 100% - как в Windows, больше - крупнее шрифты и элементы."""
+        try:
+            percent = int(percent)
+        except (TypeError, ValueError):
+            percent = 100
+        factor = self.base_dpi * max(70, min(250, percent)) / 100.0
+        old = self.ui_factor
+        if abs(factor - old) < 0.001 and not resize:
+            return
+        ctk.set_widget_scaling(factor)
+        ctk.set_window_scaling(factor)
+        self.ui_factor = factor
+        if resize:
+            try:
+                root = self.root
+                root.update_idletasks()
+                width = int(root.winfo_width() * factor / old)
+                height = int(root.winfo_height() * factor / old)
+                width = min(width, root.winfo_screenwidth() - 40)
+                height = min(height, root.winfo_screenheight() - 80)
+                tk.Tk.geometry(root, "%dx%d" % (width, height))
+            except Exception:
+                pass
+
+    def set_ui_scale(self, value):
+        try:
+            percent = int(str(value).rstrip("%"))
+        except ValueError:
+            return
+        self.store.data["settings"]["ui_scale"] = percent
+        self.store.save()
+        self.apply_ui_scale(percent)
+
+    def build_settings(self):
+        page = self.new_page("settings", scroll=True)
+        left, right = self.make_pair(page, 0)
+        size = self.section(left, 0, 0, "Размер интерфейса",
+                            "Делает крупнее шрифты и элементы всей программы. 100% - как настроено в Windows. "
+                            "Блоки внутри окна сами перестраиваются под его ширину: широкое окно - колонки рядом.")
+        row = ctk.CTkFrame(size, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(4, 18))
+        values = ["100%", "115%", "130%", "150%", "175%", "200%"]
+        current = int(self.store.data["settings"].get("ui_scale", 100))
+        seg = ctk.CTkSegmentedButton(row, values=values, command=self.set_ui_scale, height=38,
+                                     fg_color=C["card2"], selected_color="#6b4fb0", selected_hover_color="#6b4fb0",
+                                     unselected_color=C["card2"], text_color="#efe2ff", font=font(13, True))
+        seg.set(min(values, key=lambda v: abs(int(v[:-1]) - current)))
+        seg.pack(fill="x")
+
+        about = self.section(right, 0, 0, "О программе")
+        self.label(about, "Donation Tools", 22, True).pack(anchor="w", padx=22, pady=(0, 2))
+        self.label(about, "%s %s  (%s %s)" % (tr("Версия"), APP_VERSION, tr("сборка от"), APP_DATE), 14, False,
+                   C["accent"]).pack(anchor="w", padx=22, pady=(0, 10))
+        self.label(about, "Цель по донатам с DonationAlerts и DonateX для OBS и отстранения в чате Twitch за донаты.",
+                   12, False, C["muted"], justify="left", wraplength=320).pack(anchor="w", padx=22, pady=(0, 8))
+        self.label(about, "Разработана dinik при помощи Claude (Anthropic).", 13, False, C["text"], justify="left",
+                   wraplength=320).pack(anchor="w", padx=22, pady=(0, 18))
 
     def change_lang(self, value):
         lang = value.lower()
