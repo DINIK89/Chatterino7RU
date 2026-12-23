@@ -34,6 +34,7 @@ constexpr int FRAME_H = 108;
 constexpr int TILE_W = 144;    /* size of the preview on screen */
 constexpr int TILE_H = 81;
 constexpr int COLUMNS = 5;
+constexpr int STILL_FRAME = 9; /* what a resting tile shows: the effect half way, so it can be recognised */
 
 struct Group {
 	const char *key;
@@ -77,12 +78,14 @@ QImage loadSheet(int effect)
 	return sheet;
 }
 
+constexpr qint64 HOLD = 700;
+constexpr qint64 MOVE = 1100;
+constexpr qint64 START = HOLD - 100; /* a tile that wakes up begins to move almost at once */
+
 /* Frame to show at a moment of the loop, like the preview in OBS: stay on A,
  * go to B, stay on B, go back to A. */
 int frameAt(qint64 ms)
 {
-	constexpr qint64 HOLD = 700;
-	constexpr qint64 MOVE = 1100;
 	const qint64 p = ms % (2 * (HOLD + MOVE));
 	const qint64 half = p / (HOLD + MOVE); /* 0: A -> B, 1: B -> A */
 	const qint64 q = p % (HOLD + MOVE) - HOLD;
@@ -100,6 +103,7 @@ public:
 		setCheckable(true);
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::StrongFocus);
+		setAttribute(Qt::WA_Hover); /* redraw when the mouse comes and goes */
 		setFixedSize(TILE_W + 16, TILE_H + 34);
 	}
 
@@ -109,8 +113,14 @@ public:
 		update();
 	}
 
-	void setFrame(int value)
+	/* Only the chosen tile and the one under the mouse move; the others rest. */
+	void tick()
 	{
+		const bool active = isChecked() || underMouse();
+		if (active && !running)
+			clock.start(); /* every time from the beginning */
+		running = active;
+		const int value = active ? frameAt(clock.elapsed() + START) : STILL_FRAME;
 		if (value == frame)
 			return;
 		frame = value;
@@ -154,7 +164,9 @@ protected:
 
 private:
 	QImage sheet;
-	int frame = 0;
+	QElapsedTimer clock;
+	bool running = false;
+	int frame = STILL_FRAME;
 };
 
 class Gallery : public QDialog {
@@ -230,11 +242,9 @@ public:
 		refresh();
 		tiles[selected]->setFocus();
 
-		clock.start();
 		connect(&timer, &QTimer::timeout, this, [this]() {
-			const int frame = frameAt(clock.elapsed());
 			for (Tile *tile : tiles)
-				tile->setFrame(frame);
+				tile->tick();
 		});
 		timer.start(30);
 	}
@@ -287,7 +297,6 @@ private:
 	QLabel *directionLabel = nullptr;
 	QLabel *summary = nullptr;
 	QTimer timer;
-	QElapsedTimer clock;
 	int selected = 0;
 	int direction = 0;
 };

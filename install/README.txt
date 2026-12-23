@@ -1,4 +1,4 @@
-DINIK Transitions v1.2.0
+DINIK Transitions v1.2.1
 
 1. Close OBS.
 2. Run install.bat (or copy the folder dt-transitions to
@@ -9,7 +9,7 @@ DINIK Transitions v1.2.0
    - Sources: right click a source in a scene -> Show Transition / Hide Transition
               -> "DINIK Transitions".
    The properties window opens; the button "All effects with previews" shows
-   every effect moving. Later: the same menu -> Properties.
+   all effects; the chosen one and the one under the mouse move. Later: the same menu -> Properties.
    The plugin follows the language of OBS.
 
 If the transition does not appear, send the OBS log (Help -> Log Files -> Upload Current Log File)
