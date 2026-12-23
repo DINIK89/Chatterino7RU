@@ -1,4 +1,4 @@
-// Donation Tools Transitions: 11 transition effects in one shader.
+// DINIK Transitions: all effects live in this file.
 // A = outgoing, B = incoming. Colors are premultiplied by alpha (the way OBS stores them).
 
 uniform float4x4 ViewProj;
@@ -9,6 +9,8 @@ uniform float mode;
 uniform float2 size;
 // visible part of the picture (x, y, width, height in texture coords); 3D effects turn around its centre
 uniform float4 box;
+// what there is to show: 0 both pictures, 1 only B (a source appears), 2 only A (a source hides)
+uniform float kind;
 
 sampler_state texSampler {
 	Filter    = Linear;
@@ -243,18 +245,344 @@ float4 PSMain(VertData v_in) : TARGET
 	return outc;
 }
 
-// Writes the highest alpha of both pictures found in each cell of a 128x128 grid
+// ---- effects 16..27, one technique each ---------------------------------------------------------
+// l = coordinates inside the visible box (0..1), la = width / height of that box
+
+float2 to_l(float2 uv)
+{
+	return (uv - box.xy) / box.zw;
+}
+
+float box_aspect()
+{
+	return (size.x / size.y) * box.z / box.w;
+}
+
+float4 pick(float2 uv, float is_b)
+{
+	float4 a = sampA(uv);
+	float4 b = sampB(uv);
+	return lerp(a, b, is_b);
+}
+
+float4 pick_l(float2 l, float is_b)
+{
+	return pick(box.xy + l * box.zw, is_b) * inside(l);
+}
+
+float hash21(float2 c)
+{
+	return frac(sin(dot(c, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vnoise(float2 c)
+{
+	float2 i = floor(c);
+	float2 f = frac(c);
+	float2 u = f * f * (float2(3.0, 3.0) - 2.0 * f);
+	float a = lerp(hash21(i), hash21(i + float2(1.0, 0.0)), u.x);
+	float b = lerp(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), u.x);
+	return lerp(a, b, u.y);
+}
+
+// how strong the outgoing (x) and the incoming (y) picture are
+float2 weights(float p)
+{
+	float e = smoothstep(0.3, 0.7, p);
+	float2 w = float2(1.0 - e, e);
+	if (kind > 0.5)
+		w = float2(saturate((1.0 - p) * 1.8), saturate(p * 1.8));
+	return w;
+}
+
+float4 glitch_pic(float2 uv, float s, float is_b, float tick)
+{
+	float2 l = to_l(uv);
+	float band = floor(l.y * 24.0);
+	float r1 = hash21(float2(band, tick));
+	float r2 = hash21(float2(band + 3.0, tick + 7.0));
+	// lines drop out only when there is one picture; between two scenes there must be no black gaps
+	float shown = (kind > 0.5) ? step(r1, 1.2 - 1.2 * s) : 1.0;
+	float shift = (r2 - 0.5) * 0.5 * s * box.z;
+	float split = 0.04 * s * box.z;
+	float4 cr = pick(uv + float2(shift + split, 0.0), is_b);
+	float4 cg = pick(uv + float2(shift, 0.0), is_b);
+	float4 cb = pick(uv + float2(shift - split, 0.0), is_b);
+	return float4(cr.r, cg.g, cb.b, max(max(cr.a, cg.a), cb.a)) * shown;
+}
+
+float4 PSGlitch(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	float tick = floor(p * 14.0);
+	float2 w = weights(p);
+	return glitch_pic(v_in.uv, p, 0.0, tick) * w.x + glitch_pic(v_in.uv, 1.0 - p, 1.0, tick) * w.y;
+}
+
+float4 pixel_pic(float2 uv, float s, float is_b)
+{
+	float block = 1.0 + s * s * box.w * size.y / 9.0;
+	float2 origin = box.xy * size;
+	float2 q = ((floor((uv * size - origin) / block) + float2(0.5, 0.5)) * block + origin) / size;
+	float2 snapped = (s > 0.001) ? q : uv;
+	return pick(snapped, is_b);
+}
+
+float4 PSPixels(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	float2 w = weights(p);
+	return pixel_pic(v_in.uv, p, 0.0) * w.x + pixel_pic(v_in.uv, 1.0 - p, 1.0) * w.y;
+}
+
+float4 PSBurn(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(prog);
+	float2 l = to_l(uv);
+	float2 c = l * float2(box_aspect(), 1.0);
+	float n = 0.34 * (0.65 * vnoise(c * 7.0) + 0.35 * vnoise(c * 23.0)) + 0.66 * saturate(l.y);
+	float front = p * 1.15;
+	float open = step(n + 0.001, front);
+	float4 a = sampA(uv);
+	float4 b = sampB(uv);
+	float4 col = lerp(a, b, open);
+	float depth = saturate((front - n) / 0.065);
+	float burning = open * step(front - n, 0.065) * step(p, 0.999);
+	float3 fire = lerp(float3(1.0, 0.62, 0.08), float3(0.55, 0.03, 0.0), depth);
+	float am = max(a.a, b.a);
+	return lerp(col, float4(fire, 1.0) * am, burning);
+}
+
+// k: 0 = switched off, 1 = picture fully on
+float4 tv_pic(float2 uv, float k, float is_b)
+{
+	float2 l = to_l(uv);
+	float2 d = l - float2(0.5, 0.5);
+	float a = saturate(k / 0.4);
+	float b = saturate((k - 0.4) / 0.6);
+	float sy = 0.02 + 0.98 * b * b;
+	float2 src = d / float2(max(a, 0.001), sy) + float2(0.5, 0.5);
+	float4 col = pick_l(src, is_b);
+	float thick = max(3.0 / (box.w * size.y), sy);
+	float glow = step(abs(d.y), thick * 0.5) * step(abs(d.x), a * 0.5) * (1.0 - saturate(b / 0.8));
+	col = over(float4(glow, glow, glow, glow), col);
+	return col * step(0.001, k);
+}
+
+float4 PSTv(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	if (kind > 1.5)
+		return tv_pic(v_in.uv, 1.0 - p, 0.0);
+	if (kind > 0.5)
+		return tv_pic(v_in.uv, p, 1.0);
+	float second = step(0.5, p);
+	float k = abs(2.0 * p - 1.0);
+	float4 col = tv_pic(v_in.uv, k, second);
+	return over(col, float4(0.0, 0.0, 0.0, 1.0));
+}
+
+// amount: 0 = whole picture, 1 = blown away completely
+float4 dust_pic(float2 uv, float amount, float is_b)
+{
+	float2 l = to_l(uv);
+	float cell = max(2.0, box.w * size.y / 120.0);
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	for (float i = 0.0; i < 16.0; i += 1.0) {
+		float ang = 0.1 + 1.2 * hash21(float2(i, 1.7));
+		float mag = 0.25 + 0.25 * hash21(float2(i, 4.2));
+		float2 v = float2(cos(ang) * mag, -sin(ang) * mag * 0.8);
+		float delay = 0.6 * hash21(float2(i, 8.9));
+		float d = saturate((amount * 2.5 - 0.8 * l.x - delay) / (1.0 - 0.8 * v.x));
+		float2 src = l - v * d;
+		float2 id = floor(src * box.zw * size / cell);
+		float layer = floor(hash21(id) * 16.0);
+		float mine = step(abs(layer - i), 0.5);
+		float4 col = pick_l(src, is_b) * ((1.0 - d) * mine);
+		acc = acc + col * (1.0 - acc.a);
+	}
+	return acc;
+}
+
+float4 PSDust(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	if (kind > 1.5)
+		return dust_pic(v_in.uv, p, 0.0);
+	if (kind > 0.5)
+		return dust_pic(v_in.uv, 1.0 - p, 1.0);
+	return over(dust_pic(v_in.uv, p, 0.0), sampB(v_in.uv));
+}
+
+float4 PSBlinds(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(prog);
+	float2 l = to_l(uv);
+	float f = frac(saturate(l.y) * 8.0);
+	float open = step(f + 0.0005, p);
+	return lerp(sampA(uv), sampB(uv), open);
+}
+
+float4 PSTiles(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	float2 l = to_l(v_in.uv);
+	float la = box_aspect();
+	float ny = max(2.0, floor(sqrt(30.0 / la) + 0.5));
+	float nx = max(2.0, floor(ny * la + 0.5));
+	float2 grid = float2(nx, ny);
+	float2 id = floor(l * grid);
+	float2 f = l * grid - id;
+	float delay = (id.x + id.y) / (nx + ny - 2.0);
+	float t = saturate(p * 2.0 - delay);
+	float c = cos(t * 3.1415927);
+	float width = abs(c);
+	float is_b = step(0.5, t);
+	if (kind > 0.5) {
+		width = sin(t * 1.5707963);
+		is_b = 1.0;
+	}
+	if (kind > 1.5) {
+		width = cos(t * 1.5707963);
+		is_b = 0.0;
+	}
+	float2 g = float2((f.x - 0.5) / max(width * (1.0 - 0.14 * sin(t * 3.1415927)), 0.001) + 0.5, f.y);
+	// a narrow joint between the tiles while they are turning
+	float joint = 1.0 - 0.14 * sin(t * 3.1415927);
+	float shown = step(abs(f.x - 0.5), width * joint * 0.5) * step(abs(f.y - 0.5), joint * 0.5) *
+		      step(0.001, width) * inside(l);
+	float4 col = pick_l((id + g) / grid, is_b) * shown;
+	return float4(col.rgb * (0.55 + 0.45 * width), col.a);
+}
+
+float4 PSCircle(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(prog);
+	float la = box_aspect();
+	float r = length((to_l(uv) - float2(0.5, 0.5)) * float2(la, 1.0));
+	float reach = 0.5 * sqrt(la * la + 1.0) * 1.02;
+	float edge = 1.5 / (box.w * size.y);
+	float open = saturate((ease_io(p) * (reach + edge) - r) / edge);
+	return lerp(sampA(uv), sampB(uv), open);
+}
+
+float4 vortex_pic(float2 uv, float s, float is_b)
+{
+	float la = box_aspect();
+	float2 c = (to_l(uv) - float2(0.5, 0.5)) * float2(la, 1.0);
+	float reach = 0.5 * sqrt(la * la + 1.0) * 1.05;
+	float ang = s * s * 9.0 * saturate(1.0 - length(c) / reach);
+	float zoom = 1.0 + s * s * 2.0;
+	float cs = cos(ang);
+	float sn = sin(ang);
+	float2 turned = float2(cs * c.x - sn * c.y, sn * c.x + cs * c.y) * zoom;
+	return pick_l(turned / float2(la, 1.0) + float2(0.5, 0.5), is_b);
+}
+
+float4 PSVortex(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	float2 w = weights(p);
+	return vortex_pic(v_in.uv, p, 0.0) * w.x + vortex_pic(v_in.uv, 1.0 - p, 1.0) * w.y;
+}
+
+float4 PSWave(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float p = saturate(prog);
+	float2 w = weights(p);
+	float bend = sin(to_l(uv).y * 16.0 + p * 16.0) * 0.18 * box.z;
+	float4 a = pick(uv + float2(bend * p, 0.0), 0.0);
+	float4 b = pick(uv + float2(bend * (1.0 - p), 0.0), 1.0);
+	return a * w.x + b * w.y;
+}
+
+// The picture as 24 triangles of glass. amount: 0 = whole, 1 = everything has fallen
+float4 glass_pic(float2 uv, float amount, float is_b)
+{
+	float2 l = to_l(uv);
+	float la = box_aspect();
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	for (float i = 0.0; i < 24.0; i += 1.0) {
+		float cellno = floor(i * 0.5 + 0.01);
+		float half_no = i - 2.0 * cellno;
+		float row = floor(cellno / 3.0 + 0.01);
+		float col_no = cellno - 3.0 * row;
+		float2 cell = float2(col_no, row);
+		float2 cen = lerp(float2(0.33333, 0.33333), float2(0.66667, 0.66667), half_no);
+		float2 m = (cell + cen) / float2(3.0, 4.0);
+		float d = saturate(amount * 1.6 - 0.6 * hash21(float2(i, 3.1)));
+		float2 off = float2((m.x - 0.5) * d * 0.8, d * d * 1.1);
+		float ang = d * (hash21(float2(i, 9.7)) - 0.5) * 5.0;
+		float2 v = (l - m - off) * float2(la, 1.0);
+		float cs = cos(ang);
+		float sn = sin(ang);
+		float2 back = float2(cs * v.x + sn * v.y, cs * v.y - sn * v.x);
+		float2 src = m + back / float2(la, 1.0);
+		float2 f = src * float2(3.0, 4.0) - cell;
+		float sum = f.x + f.y;
+		float side = lerp(step(sum, 1.0), step(1.00001, sum), half_no);
+		float hit = inside(f) * side;
+		float rim = min(abs(1.0 - sum), lerp(min(f.x, f.y), min(1.0 - f.x, 1.0 - f.y), half_no));
+		float shine = step(rim, 0.025) * step(0.001, d) * 0.7;
+		float4 pc = pick_l(src, is_b) * (hit * (1.0 - d));
+		pc.rgb = lerp(pc.rgb, pc.aaa, shine);
+		acc = acc + pc * (1.0 - acc.a);
+	}
+	return acc;
+}
+
+float4 PSGlass(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	if (kind > 1.5)
+		return glass_pic(v_in.uv, p, 0.0);
+	if (kind > 0.5)
+		return glass_pic(v_in.uv, 1.0 - p, 1.0);
+	return over(glass_pic(v_in.uv, p, 0.0), sampB(v_in.uv));
+}
+
+float elastic(float x)
+{
+	float r = 1.0 - pow(2.0, -8.0 * x) * cos(14.0 * x);
+	return (x > 0.999) ? 1.0 : r;
+}
+
+float4 spring_pic(float2 uv, float x, float is_b)
+{
+	float k = elastic(x);
+	float2 src = float2(0.5, 0.5) + (to_l(uv) - float2(0.5, 0.5)) / max(k, 0.001);
+	return pick_l(src, is_b) * (step(0.001, k) * saturate(x * 3.0));
+}
+
+float4 PSSpring(VertData v_in) : TARGET
+{
+	float p = saturate(prog);
+	if (kind > 1.5)
+		return spring_pic(v_in.uv, 1.0 - p, 0.0);
+	if (kind > 0.5)
+		return spring_pic(v_in.uv, p, 1.0);
+	float keep = 1.0 - smoothstep(0.8, 1.0, p);
+	return over(spring_pic(v_in.uv, p, 1.0), sampA(v_in.uv) * keep);
+}
+
+// Highest alpha of picture A (red) and picture B (green) in each cell of a 128x128 grid
 // (the plugin reads it back to find where the visible content is).
 float4 PSAlpha(VertData v_in) : TARGET
 {
-	float m = 0.0;
+	float ma = 0.0;
+	float mb = 0.0;
 	for (float i = 0.0; i < 8.0; i += 1.0) {
 		for (float j = 0.0; j < 8.0; j += 1.0) {
 			float2 uv = v_in.uv + (float2(i, j) / 8.0 - float2(0.4375, 0.4375)) / 128.0;
-			m = max(m, max(tex_a.Sample(texSampler, uv).a, tex_b.Sample(texSampler, uv).a));
+			ma = max(ma, tex_a.Sample(texSampler, uv).a);
+			mb = max(mb, tex_b.Sample(texSampler, uv).a);
 		}
 	}
-	return float4(m, m, m, 1.0);
+	return float4(ma, mb, 0.0, 1.0);
 }
 
 technique AlphaBox
@@ -272,5 +600,113 @@ technique DT
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader = PSMain(v_in);
+	}
+}
+
+technique Glitch
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSGlitch(v_in);
+	}
+}
+
+technique Pixels
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSPixels(v_in);
+	}
+}
+
+technique Burn
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSBurn(v_in);
+	}
+}
+
+technique Tv
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSTv(v_in);
+	}
+}
+
+technique Dust
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSDust(v_in);
+	}
+}
+
+technique Blinds
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSBlinds(v_in);
+	}
+}
+
+technique Tiles
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSTiles(v_in);
+	}
+}
+
+technique Circle
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSCircle(v_in);
+	}
+}
+
+technique Vortex
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSVortex(v_in);
+	}
+}
+
+technique Wave
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSWave(v_in);
+	}
+}
+
+technique Glass
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSGlass(v_in);
+	}
+}
+
+technique Spring
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader = PSSpring(v_in);
 	}
 }

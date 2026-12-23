@@ -16,10 +16,13 @@ jobs:
         run: |
           python .github/check_shader.py
           $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
-          & $fxc.FullName /nologo /T ps_4_0 /E PSMain /O1 /Fo dt_check.cso dt_check.hlsl
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          & $fxc.FullName /nologo /T ps_4_0 /E PSAlpha /O1 /Fo dt_check_a.cso dt_check.hlsl
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $entries = Select-String -Path dt_check.hlsl -Pattern '^float4 (PS\w+)\(' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          Write-Host "pixel shaders: $entries"
+          if ($entries.Count -lt 14) { exit 1 }
+          foreach ($entry in $entries) {
+            & $fxc.FullName /nologo /T ps_4_0 /E $entry /O1 /Fo dt_check.cso dt_check.hlsl
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
           & $fxc.FullName /nologo /T vs_4_0 /E VSDefault /O1 /Fo dt_check_vs.cso dt_check.hlsl
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
