@@ -2142,9 +2142,9 @@ class BansManager:
 
 SNOW_PORT = 47834          # по этому локальному адресу оверлей в OBS общается с программой
 SNOW_ROLES = [("janitor", "Дворник"), ("sled", "Снегоход"), ("dad", "Папа"), ("mom", "Мама"),
-              ("kidA", "Сын"), ("kidB", "Дочь")]
+              ("kidA", "Сын"), ("kidB", "Дочь"), ("bum", "Бомж")]
 SNOW_CHAT_WORDS = {"дворник": "janitor", "снегоход": "sled", "папа": "dad", "мама": "mom",
-                   "сын": "kidA", "дочь": "kidB"}
+                   "сын": "kidA", "дочь": "kidB", "бомж": "bum"}
 SNOW_MODES = [("chat", "По чату"), ("0.12", "Тихо"), ("0.5", "Оживление"), ("1", "Пурга")]
 
 
@@ -2761,7 +2761,7 @@ EN.update({
         "Enter a donation text and press \"Check\": the program says what would happen and sends nothing. The card itself is shown by the \"Show in OBS\" button above.", "Показ и эффекты": "Display and effects",
     "Язык изменён, программа перезапустится.": "Language changed, the program will restart.",
 })
-EN.update({'ЧАТ': 'CHAT', 'Баны': 'Bans', 'Цель донатов': 'Donation goal', 'Новый год': 'New Year', 'Обзор': 'Overview', 'Персонажи': 'Characters', 'Снег': 'Snow', 'Салют': 'Fireworks', 'Подключить к OBS': 'Add to OBS', 'Подключения': 'Connections', 'Настройки': 'Settings', 'Главная': 'Home', 'Плагин выключен. Включите его ползунком слева от названия.': 'The plugin is off. Turn it on with the switch left of the title.', 'Выключен': 'Off', 'Работает': 'Working', 'Подключите площадку донатов': 'Connect a donation service', 'Жду OBS: добавьте источник': 'Waiting for OBS: add the source', 'Нужно войти в Twitch': 'Sign in to Twitch', 'Тестовый режим': 'Test mode', 'Настроить →': 'Settings →', 'Шкала на стриме и ступени цели': 'On-stream bar and goal tiers', 'Снег от чата, персонажи, салют за донат': 'Chat-driven snow, characters, donation fireworks', 'Отстранения в чате за донат': 'Chat timeouts for donations', 'ВКЛЮЧЕНО: %d ИЗ %d': 'ENABLED: %d OF %d', 'Сейчас отстранены: %d': 'Timed out now: %d', '%s из %s': '%s of %s', 'Дворник': 'Janitor', 'Снегоход': 'Snowmobile', 'Папа': 'Dad', 'Мама': 'Mom', 'Сын': 'Son', 'Дочь': 'Daughter', 'Позвать': 'Call', 'Когда дворник чистит снег': 'While the janitor clears snow', 'Тайм-аут тому, кто за ним закреплён': 'Time out the chatter assigned to him', 'Писать в чат, что он ушёл чистить снег': 'Post in chat that they left to clear snow', 'По чату': 'By chat', 'Тихо': 'Calm', 'Оживление': 'Lively', 'Пурга': 'Blizzard', 'Сила вручную': 'Manual strength', 'Размер персонажей': 'Character size', 'Персонажи выходят': 'Characters appear', 'раз в %d мин': 'every %d min', 'Насыпать сугробы': 'Add drifts', 'Убрать сугробы': 'Clear drifts', 'Сменить ветер': 'Change wind', 'Растопить снеговика': 'Melt the snowman', 'Канал Twitch': 'Twitch channel', 'Салют на любой донат': 'Fireworks on any donation', 'Проверить салют': 'Test fireworks', 'Два источника в OBS': 'Two sources in OBS', 'Скопировать путь': 'Copy path', 'Язык': 'Language'})
+EN.update({'ЧАТ': 'CHAT', 'Баны': 'Bans', 'Цель донатов': 'Donation goal', 'Новый год': 'New Year', 'Обзор': 'Overview', 'Персонажи': 'Characters', 'Снег': 'Snow', 'Салют': 'Fireworks', 'Подключить к OBS': 'Add to OBS', 'Подключения': 'Connections', 'Настройки': 'Settings', 'Главная': 'Home', 'Плагин выключен. Включите его ползунком слева от названия.': 'The plugin is off. Turn it on with the switch left of the title.', 'Выключен': 'Off', 'Работает': 'Working', 'Подключите площадку донатов': 'Connect a donation service', 'Жду OBS: добавьте источник': 'Waiting for OBS: add the source', 'Нужно войти в Twitch': 'Sign in to Twitch', 'Тестовый режим': 'Test mode', 'Настроить →': 'Settings →', 'Шкала на стриме и ступени цели': 'On-stream bar and goal tiers', 'Снег от чата, персонажи, салют за донат': 'Chat-driven snow, characters, donation fireworks', 'Отстранения в чате за донат': 'Chat timeouts for donations', 'ВКЛЮЧЕНО: %d ИЗ %d': 'ENABLED: %d OF %d', 'Сейчас отстранены: %d': 'Timed out now: %d', '%s из %s': '%s of %s', 'Дворник': 'Janitor', 'Снегоход': 'Snowmobile', 'Папа': 'Dad', 'Мама': 'Mom', 'Сын': 'Son', 'Дочь': 'Daughter', 'Бомж': 'Drifter', 'Позвать': 'Call', 'Когда дворник чистит снег': 'While the janitor clears snow', 'Тайм-аут тому, кто за ним закреплён': 'Time out the chatter assigned to him', 'Писать в чат, что он ушёл чистить снег': 'Post in chat that they left to clear snow', 'По чату': 'By chat', 'Тихо': 'Calm', 'Оживление': 'Lively', 'Пурга': 'Blizzard', 'Сила вручную': 'Manual strength', 'Размер персонажей': 'Character size', 'Персонажи выходят': 'Characters appear', 'раз в %d мин': 'every %d min', 'Насыпать сугробы': 'Add drifts', 'Убрать сугробы': 'Clear drifts', 'Сменить ветер': 'Change wind', 'Растопить снеговика': 'Melt the snowman', 'Канал Twitch': 'Twitch channel', 'Салют на любой донат': 'Fireworks on any donation', 'Проверить салют': 'Test fireworks', 'Два источника в OBS': 'Two sources in OBS', 'Скопировать путь': 'Copy path', 'Язык': 'Language'})
 EN.update({'● Twitch подключён (тот же вход, что для отстранений)': '● Twitch connected (same sign-in as for timeouts)', '● Twitch не подключён: дворник выйдет без тайм-аута': '● Twitch not connected: the janitor will come without a timeout', '● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз': '● Twitch connected. Sign in again to let the program post in chat', 'На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует верхний слой OBS.': 'On a donation all characters run out, stick rockets in the snow and launch them. The top OBS layer draws the fireworks.', 'как у входа в Twitch': 'same as Twitch sign-in'})
 LANG = "ru"
 _EN_PATTERNS = []
@@ -2883,7 +2883,7 @@ def mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 APP_DATE = "24.12.2026"
 
 
@@ -3989,7 +3989,7 @@ class App:
             self.nick_boxes[role] = box
             self.button(card, "Позвать", lambda r=role: self.call_role(r), "soft", 110).pack(pady=(8, 14))
             cards.append(card)
-        self.arrange_tiles(grid, cards, 250, 3)
+        self.arrange_tiles(grid, cards, 210, 4)
         bar = self.card(page)
         bar.grid(row=1, column=0, sticky="ew", padx=6, pady=(6, 12))
         self.label(bar, "Когда дворник чистит снег", 14, True).pack(anchor="w", padx=22, pady=(14, 4))
@@ -3999,7 +3999,7 @@ class App:
         self.snow_twitch.pack(anchor="w", padx=22, pady=(4, 4))
         self.button(bar, "Войти через Twitch", self.tw_login, "soft", 190).pack(anchor="w", padx=22, pady=(0, 6))
         self.label(bar, "Ник можно выбрать из тех, кто пишет в чате, или вписать. Из чата (вы и модераторы): "
-                   "!дворник ник, !снегоход ник, !папа ник; !дворник - открепляет.", 12, False, C["muted"],
+                   "!дворник ник, !снегоход ник, !бомж ник; !дворник - открепляет.", 12, False, C["muted"],
                    wraplength=640, justify="left").pack(anchor="w", padx=22, pady=(0, 14))
 
         # --- снег ---
