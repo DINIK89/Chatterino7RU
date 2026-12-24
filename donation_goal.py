@@ -33,6 +33,8 @@ from tkinter import colorchooser
 
 import customtkinter as ctk
 
+from cast_icons import CAST_ICONS
+
 APP_DIR = (
     os.path.dirname(sys.executable)
     if getattr(sys, "frozen", False)
@@ -69,6 +71,7 @@ DEFAULT_DATA = {
         "poll_seconds": 10,
         "lang": "ru",
         "ui_scale": 100,
+        "nav_open": {"obs": True, "chat": True},
         "count_test": False,
         # Курсы к рублю для DonationAlerts (DonateX присылает сумму в рублях сам).
         # Пример: "USD": 90. Валюта без курса не засчитывается, а попадает в журнал.
@@ -85,6 +88,9 @@ DEFAULT_DATA = {
     "da": {"access_token": "", "refresh_token": "", "last_id": 0, "baselined": False},
     "dx": {"since": "", "seen": [], "access_token": "", "refresh_token": "", "expires_at": 0, "verifier": ""},
     "bans": {},
+    "plugins": {"goal": True, "snow": True},
+    "snow": {"key": "", "channel": "", "mode": "chat", "size": 100, "every": 3, "nicks": {},
+             "salute": True, "timeout": True, "chatmsg": True},
 }
 
 
@@ -766,6 +772,7 @@ function show(scene) {
 
 function render(g) {
   if (!g || !g.scene) { return; }
+  document.body.style.visibility = g.off ? "hidden" : "visible";
   var json = JSON.stringify(g.scene);
   if (json !== lastJson) { lastJson = json; show(g.scene); }
   var banner = document.getElementById("banner");
@@ -1534,7 +1541,8 @@ PROTECT_GROUPS = [  # ключ настройки, подпись, адрес Tw
     ("vips", "VIP", "channels/vips", "channel:read:vips"),
     ("subs", "Подписчиков", "subscriptions", "channel:read:subscriptions"),
 ]
-TW_SCOPES = [TW_SCOPE, TW_CHAT_SCOPE] + [g[3] for g in PROTECT_GROUPS]
+TW_WRITE_SCOPE = "user:write:chat"
+TW_SCOPES = [TW_SCOPE, TW_CHAT_SCOPE, TW_WRITE_SCOPE] + [g[3] for g in PROTECT_GROUPS]
 TW_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 TW_DEVICE_URL = "https://id.twitch.tv/oauth2/device"
 TW_APP_ID = "yyow6ffuffxlg8igducziyddi602n7"  # Client ID публичного приложения Twitch
@@ -2125,7 +2133,287 @@ class BansManager:
                           end=int(e["end"] * 1000), ret=int(e["ret"] * 1000)) for e in self.d["active"]]
             cards += [dict(id=e["id"], nick=e["name"], avatar=e["avatar"], start=int(e["start"] * 1000),
                            end=int(e["end"] * 1000), ret=int(e["ret"] * 1000)) for e in self.d["recent"]]
+        if not self.d["enabled"]:
+            cards = [c for c in cards if c["id"].startswith("t")]
         return {"style": style, "cards": cards, "ts": int(time.time() * 1000)}
+
+
+# ======================= НОВЫЙ ГОД: СНЕГ, ПЕРСОНАЖИ, САЛЮТ =======================
+
+SNOW_PORT = 47834          # по этому локальному адресу оверлей в OBS общается с программой
+SNOW_ROLES = [("janitor", "Дворник"), ("sled", "Снегоход"), ("dad", "Папа"), ("mom", "Мама"),
+              ("kidA", "Сын"), ("kidB", "Дочь")]
+SNOW_CHAT_WORDS = {"дворник": "janitor", "снегоход": "sled", "папа": "dad", "мама": "mom",
+                   "сын": "kidA", "дочь": "kidB"}
+SNOW_MODES = [("chat", "По чату"), ("0.12", "Тихо"), ("0.5", "Оживление"), ("1", "Пурга")]
+
+
+def overlay_asset(name):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(base, name), encoding="utf-8") as file:
+        return file.read()
+
+
+def ensure_snow_html(key):
+    """Кладёт в overlay два слоя OBS: снег с персонажами и верхний слой с фейерверками."""
+    try:
+        template = overlay_asset("snow_overlay.html")
+    except OSError:
+        return False
+    marker = '<script>\n"use strict";'
+    if marker not in template:
+        return False
+    os.makedirs(OVERLAY_DIR, exist_ok=True)
+    for name, sky in (("snow.html", False), ("salute.html", True)):
+        head = "<script>window.DT=%d;window.DT_KEY=%s;%s</script>\n" % (
+            SNOW_PORT, json.dumps(key), "window.SKY=true;" if sky else "")
+        text = template.replace(marker, head + marker, 1)
+        path = os.path.join(OVERLAY_DIR, name)
+        try:
+            with open(path, encoding="utf-8") as file:
+                if file.read() == text:
+                    continue
+        except OSError:
+            pass
+        if not write_atomic(path, text):
+            return False
+    return True
+
+
+class SnowHub:
+    """Настройки новогоднего оверлея, команды для OBS и тайм-аут тому, кто закреплён за дворником."""
+
+    def __init__(self, store, bans, log=None, changed=None, now=time.time):
+        self.store = store
+        self.bans = bans
+        self.log = log or (lambda text: None)
+        self.changed = changed or (lambda: None)
+        self.now = now
+        self.lock = threading.RLock()
+        self.cmds = []
+        self.last_id = int(now() * 1000)
+        self.seen = {"snow": 0, "sky": 0}
+        self.chatters = []
+        self.jobs = queue.Queue()
+        self.timed_out = None           # (user_id, имя, логин) пока дворник на экране
+        self.server = None
+        if not self.d["key"]:
+            self.d["key"] = secrets.token_urlsafe(16)
+            store.save()
+
+    @property
+    def d(self):
+        return self.store.data["snow"]
+
+    @property
+    def on(self):
+        return bool(self.store.data["plugins"]["snow"])
+
+    def channel(self):
+        return self.d["channel"].strip() or self.bans.d["login"]
+
+    def connected(self, layer="snow"):
+        return self.now() - self.seen[layer] < 5
+
+    # ----- команды и состояние для оверлея -----
+
+    def push(self, cmd, **extra):
+        with self.lock:
+            self.last_id = max(self.last_id + 1, int(self.now() * 1000))
+            self.cmds = [c for c in self.cmds if self.last_id - c["id"] < 15000]
+            self.cmds.append(dict(extra, cmd=cmd, id=self.last_id))
+
+    def call(self, role):
+        self.push("call", role=role)
+
+    def salute(self, total=0):
+        if not self.on:
+            return False
+        # общая отметка времени: оба слоя запускают фейерверк одновременно
+        self.push("salute", at=(int(self.now()) + 1) * 1000, total=total)
+        return True
+
+    def pin(self, role, nick):
+        nick = str(nick or "").strip().lstrip("@")[:25]
+        with self.store.lock:
+            nicks = dict(self.d["nicks"])
+            if nick:
+                nicks[role] = nick
+            else:
+                nicks.pop(role, None)
+            self.d["nicks"] = nicks
+        self.store.save()
+        self.changed()
+
+    def state(self):
+        d = self.d
+        with self.lock:
+            now = int(self.now() * 1000)
+            cmds = [c for c in self.cmds if now - c["id"] < 15000]
+            return {"on": self.on, "seq": self.last_id, "cmds": cmds, "channel": self.channel(),
+                    "mode": d["mode"], "every": d["every"], "size": d["size"], "nicks": d["nicks"]}
+
+    def handle_event(self, event):
+        kind = event.get("type")
+        if kind == "chatters":
+            names = [str(n).lower() for n in event.get("names", [])][:60]
+            self.chatters = [n for n in names if LOGIN_RE.fullmatch(n)]
+        elif kind == "cmd":
+            word, arg = event.get("word", ""), str(event.get("arg", ""))
+            if word == "салют":
+                self.salute()
+            elif word in SNOW_CHAT_WORDS and arg:
+                role = SNOW_CHAT_WORDS[word]
+                self.pin(role, "" if arg == "-" else arg)
+                self.log("Новый год: %s - %s (команда из чата)" % (dict(SNOW_ROLES)[role],
+                                                                   "никто" if arg == "-" else arg))
+        elif kind == "janitor":
+            self.jobs.put(bool(event.get("on")))
+
+    # ----- тайм-аут дворнику (по очереди в своём потоке) -----
+
+    def work(self):
+        while True:
+            on = self.jobs.get()
+            if on is None:
+                return
+            try:
+                self.janitor(on)
+            except Exception as problem:  # сеть и API не должны ронять программу
+                self.log("Дворник: ошибка %s" % problem)
+
+    def janitor(self, on):
+        self.release()
+        nick = self.d["nicks"].get("janitor", "")
+        if not on or not (self.on and self.d["timeout"] and nick):
+            return
+        bans = self.bans
+        if not LOGIN_RE.fullmatch(nick):
+            return self.log("Дворник %s: для тайм-аута нужен логин латиницей." % nick)
+        if not bans.ready():
+            return self.log("Дворник: Twitch не подключён, %s без тайм-аута." % nick)
+        if bans.find_active(nick):
+            return self.log("Дворник: %s уже отстранён за донат." % nick)
+        user = bans.get_user(nick.lower())
+        if not user:
+            return self.log("Дворник: не нашла на Twitch «%s»." % nick)
+        if user["id"] == bans.d["user_id"]:
+            return self.log("Дворник: себя отстранить нельзя.")
+        mods = bans.group_members("mods", force=True)
+        if mods is None:
+            return self.log("Дворник: не смогла проверить модераторов, войдите в Twitch ещё раз.")
+        if nick.lower() in mods:
+            return self.log("Дворник: %s модератор, без тайм-аута." % nick)
+        # 4 минуты - запас на случай, если OBS закроют; обычно снимаем сразу, как дворник уйдёт
+        status, _ = bans.twitch_ban(user["id"], 4, "Чистит снег")
+        if status != 200:
+            return self.log("Дворник: Twitch не дал тайм-аут %s: %s" % (nick, LAST_HTTP_ERROR[0] or status))
+        name = user.get("display_name") or nick
+        self.timed_out = (user["id"], name, nick.lower())
+        self.log("Дворник: %s ушёл чистить снег (тайм-аут до конца уборки)." % name)
+        if self.d["chatmsg"]:
+            self.say("❄️ %s покидает чат, чтобы почистить снег. Скоро вернётся!" % name)
+
+    def release(self):
+        if not self.timed_out:
+            return
+        user_id, name, login = self.timed_out
+        self.timed_out = None
+        if self.bans.find_active(login):  # пока чистил, прилетел бан за донат: его не снимаем
+            return
+        if self.bans.ready():
+            status, _ = self.bans.twitch_unban(user_id)
+            if status in (200, 204):
+                self.log("Дворник: %s вернулся в чат." % name)
+
+    def can_say(self):
+        return TW_WRITE_SCOPE in self.bans.d["scopes"].split()
+
+    def say(self, message):
+        if not self.can_say():
+            return self.log("Дворник: чтобы писать в чат, нажмите «Войти через Twitch» ещё раз.")
+        payload = json.dumps({"broadcaster_id": self.bans.d["user_id"], "sender_id": self.bans.d["user_id"],
+                              "message": message})
+        headers = dict(self.bans.headers(), **{"Content-Type": "application/json"})
+        status, _ = self.bans.http("https://api.twitch.tv/helix/chat/messages", "POST", headers=headers,
+                                   raw=payload.encode("utf-8"))
+        if status != 200:
+            self.log("Дворник: сообщение в чат не отправилось (%s)." % (LAST_HTTP_ERROR[0] or status))
+
+    # ----- локальный сервер для OBS -----
+
+    def start(self, port=SNOW_PORT):
+        hub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self, code, data=None):
+                body = b"" if data is None else json.dumps(data).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def query(self):
+                url = urllib.parse.urlparse(self.path)
+                query = urllib.parse.parse_qs(url.query)
+                # без ключа из файла оверлея чужие страницы в браузере ничего сделать не смогут
+                good = query.get("k", [""])[0] == hub.d["key"]
+                return url.path, query, good
+
+            def do_OPTIONS(self):
+                self.reply(204)
+
+            def do_GET(self):
+                path, query, good = self.query()
+                if not good or path != "/snow/state":
+                    return self.reply(403)
+                layer = query.get("layer", ["snow"])[0]
+                if layer in hub.seen:
+                    hub.seen[layer] = hub.now()
+                self.reply(200, hub.state())
+
+            def do_POST(self):
+                path, _query, good = self.query()
+                if not good or path != "/snow/event":
+                    return self.reply(403)
+                try:
+                    size = min(20000, int(self.headers.get("Content-Length") or 0))
+                    event = json.loads(self.rfile.read(size).decode("utf-8"))
+                    if isinstance(event, dict):
+                        hub.handle_event(event)
+                except (ValueError, TypeError):
+                    return self.reply(400)
+                self.reply(200, {})
+
+            def log_message(self, *args):
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            # в Windows «повторное использование адреса» пустило бы две копии на один порт
+            allow_reuse_address = os.name != "nt"
+
+        threading.Thread(target=self.work, daemon=True).start()
+        try:
+            self.server = Server(("127.0.0.1", port), Handler)
+        except OSError:
+            return False
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return True
+
+    def stop(self):
+        try:
+            self.release()
+        except Exception:
+            pass
+        self.jobs.put(None)
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
 
 
 # ======================= ЯЗЫК =======================
@@ -2138,7 +2426,7 @@ EN = {
 "О программе": "About",
 "Версия": "Version",
 "сборка от": "build of",
-"Цель по донатам с DonationAlerts и DonateX для OBS и отстранения в чате Twitch за донаты.": "Donation goal from DonationAlerts and DonateX for OBS, plus Twitch chat timeouts for donations.",
+"Полезные инструменты для стрима: цель донатов, новогодние снег и персонажи, отстранения за донат.": "Donation goal from DonationAlerts and DonateX for OBS, plus Twitch chat timeouts for donations.",
 "Разработана dinik при помощи Claude (Anthropic).": "Made by dinik with the help of Claude (Anthropic).",
 "Следующая цель": "Next goal",
 "Все цели достигнуты!": "All goals reached!",
@@ -2473,6 +2761,8 @@ EN.update({
         "Enter a donation text and press \"Check\": the program says what would happen and sends nothing. The card itself is shown by the \"Show in OBS\" button above.", "Показ и эффекты": "Display and effects",
     "Язык изменён, программа перезапустится.": "Language changed, the program will restart.",
 })
+EN.update({'ЧАТ': 'CHAT', 'Баны': 'Bans', 'Цель донатов': 'Donation goal', 'Новый год': 'New Year', 'Обзор': 'Overview', 'Персонажи': 'Characters', 'Снег': 'Snow', 'Салют': 'Fireworks', 'Подключить к OBS': 'Add to OBS', 'Подключения': 'Connections', 'Настройки': 'Settings', 'Главная': 'Home', 'Плагин выключен. Включите его ползунком слева от названия.': 'The plugin is off. Turn it on with the switch left of the title.', 'Выключен': 'Off', 'Работает': 'Working', 'Подключите площадку донатов': 'Connect a donation service', 'Жду OBS: добавьте источник': 'Waiting for OBS: add the source', 'Нужно войти в Twitch': 'Sign in to Twitch', 'Тестовый режим': 'Test mode', 'Настроить →': 'Settings →', 'Шкала на стриме и ступени цели': 'On-stream bar and goal tiers', 'Снег от чата, персонажи, салют за донат': 'Chat-driven snow, characters, donation fireworks', 'Отстранения в чате за донат': 'Chat timeouts for donations', 'ВКЛЮЧЕНО: %d ИЗ %d': 'ENABLED: %d OF %d', 'Сейчас отстранены: %d': 'Timed out now: %d', '%s из %s': '%s of %s', 'Дворник': 'Janitor', 'Снегоход': 'Snowmobile', 'Папа': 'Dad', 'Мама': 'Mom', 'Сын': 'Son', 'Дочь': 'Daughter', 'Позвать': 'Call', 'Когда дворник чистит снег': 'While the janitor clears snow', 'Тайм-аут тому, кто за ним закреплён': 'Time out the chatter assigned to him', 'Писать в чат, что он ушёл чистить снег': 'Post in chat that they left to clear snow', 'По чату': 'By chat', 'Тихо': 'Calm', 'Оживление': 'Lively', 'Пурга': 'Blizzard', 'Сила вручную': 'Manual strength', 'Размер персонажей': 'Character size', 'Персонажи выходят': 'Characters appear', 'раз в %d мин': 'every %d min', 'Насыпать сугробы': 'Add drifts', 'Убрать сугробы': 'Clear drifts', 'Сменить ветер': 'Change wind', 'Растопить снеговика': 'Melt the snowman', 'Канал Twitch': 'Twitch channel', 'Салют на любой донат': 'Fireworks on any donation', 'Проверить салют': 'Test fireworks', 'Два источника в OBS': 'Two sources in OBS', 'Скопировать путь': 'Copy path', 'Язык': 'Language'})
+EN.update({'● Twitch подключён (тот же вход, что для отстранений)': '● Twitch connected (same sign-in as for timeouts)', '● Twitch не подключён: дворник выйдет без тайм-аута': '● Twitch not connected: the janitor will come without a timeout', '● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз': '● Twitch connected. Sign in again to let the program post in chat', 'На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует верхний слой OBS.': 'On a donation all characters run out, stick rockets in the snow and launch them. The top OBS layer draws the fireworks.', 'как у входа в Twitch': 'same as Twitch sign-in'})
 LANG = "ru"
 _EN_PATTERNS = []
 
@@ -2593,8 +2883,8 @@ def mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-APP_VERSION = "2.0"
-APP_DATE = "21.12.2026"
+APP_VERSION = "3.0"
+APP_DATE = "24.12.2026"
 
 
 def system_dpi_scale():
@@ -3044,10 +3334,18 @@ class ScenePreview(tk.Canvas):
             self.after(1, self._collect)
 
 
+TOOLS = {
+    "goal": ("Цель донатов", "goal", [("overview", "Обзор"), ("goals", "Цели"), ("view", "Вид и OBS")]),
+    "snow": ("Новый год", "snow", [("cast", "Персонажи"), ("snowfx", "Снег"), ("salute", "Салют"),
+                                   ("snowobs", "Подключить к OBS")]),
+    "bans": ("Баны", "ban", [("bans", "Правила"), ("bancard", "Карточка в OBS")]),
+}
+
+
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Donation Tools")
+        root.title("DINIK Tools")
         root.configure(fg_color=C["bg"])
 
         self.store = Store()
@@ -3067,10 +3365,20 @@ class App:
         self.selected = None
         self.pages = {}
         self.nav = {}
+        self.nav_state = {}
+        self.groups = {}
+        self.painted = {}
+        self.last_tab = {}
+        self.tiles = {}
+        self.snow_built = False
+        self.snow = SnowHub(self.store, self.bans, log=lambda text: self.queue.put(("log", text)))
+        self.snow_server_ok = True
 
         ensure_overlay_html()
+        ensure_snow_html(self.snow.d["key"])
         self.build_shell()
-        self.build_home()
+        self.build_dashboard()
+        self.build_overview()
         self.build_goals()
         self.build_connections()
         self.build_settings()
@@ -3090,6 +3398,8 @@ class App:
         root.after(300, self.process_queue)
         root.after(1000, self.bans_tick)
         self.refresh_bans()
+        self.snow_server_ok = self.snow.start()
+        root.after(1000, self.plugins_tick)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---------- общие элементы ----------
@@ -3125,117 +3435,10 @@ class App:
             widget.insert(0, value)
         return widget
 
-    # ---------- каркас ----------
+    # ---------- обзор цели ----------
 
-    def build_shell(self):
-        root = self.root
-        root.grid_columnconfigure(1, weight=1)
-        root.grid_rowconfigure(0, weight=1)
-
-        side = ctk.CTkFrame(root, width=230, fg_color=C["side"], corner_radius=20, border_width=1,
-                            border_color=C["line"])
-        side.grid(row=0, column=0, sticky="ns", padx=(16, 8), pady=16)
-        side.grid_propagate(False)
-        side.grid_columnconfigure(0, weight=1)
-
-        side.grid_rowconfigure(0, minsize=14)
-
-        items = (("home", "⌂", "Главная"),
-                 ("#", "DONATION GOAL"), ("goals", "◎", "Цели"), ("view", "◐", "Вид и OBS"),
-                 ("#", "BANS"), ("bans", "⛔", "Правила"), ("bancard", "▣", "Карточка в OBS"),
-                 ("#", "НАСТРОЙКИ"), ("settings", "⚙", "Общие"), ("connections", "⇄", "Подключения"))
-        row_no = 2
-        for item in items:
-            if item[0] == "#":
-                self.label(side, tr(item[1]), 11, True, C["muted"]).grid(row=row_no, column=0, sticky="w",
-                                                                    padx=24, pady=(12, 2))
-            else:
-                name, icon, title = item
-                button = ctk.CTkButton(side, text="%s    %s" % (icon, tr(title)), anchor="w", height=38, corner_radius=10,
-                                       fg_color="transparent", hover_color=C["card2"], text_color=C["muted"],
-                                       font=font(14), command=lambda n=name: self.show_page(n))
-                button.grid(row=row_no, column=0, sticky="ew", padx=14, pady=2)
-                self.nav[name] = button
-            row_no += 1
-        side.grid_rowconfigure(row_no, weight=1)
-        lang_row = ctk.CTkFrame(side, fg_color="transparent")
-        lang_row.grid(row=row_no + 1, column=0, sticky="ew", padx=14, pady=(0, 8))
-        self.label(lang_row, "Язык", 12, False, C["muted"]).pack(side="left", padx=(8, 8))
-        seg = ctk.CTkSegmentedButton(lang_row, values=["RU", "EN"], command=self.change_lang, height=28,
-                                     fg_color=C["card2"], selected_color="#6b4fb0", selected_hover_color="#6b4fb0",
-                                     unselected_color=C["card2"], text_color="#efe2ff", font=font(12, True))
-        seg.set(LANG.upper())
-        seg.pack(side="left")
-
-        box = ctk.CTkFrame(side, fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["line"])
-        box.grid(row=row_no + 2, column=0, sticky="ew", padx=14, pady=(0, 16))
-        self.label(box, "Площадки", 12, True, C["muted"]).pack(anchor="w", padx=14, pady=(12, 4))
-        for key, name in (("da", "DonationAlerts"), ("dx", "DonateX")):
-            row = ctk.CTkFrame(box, fg_color="transparent", corner_radius=10, cursor="hand2")
-            row.pack(fill="x", padx=6, pady=(0, 6))
-            row.grid_columnconfigure(1, weight=1)
-            dot = self.label(row, "●", 13, False, C["warn"])
-            dot.grid(row=0, column=0, sticky="w", padx=(8, 0), pady=(6, 0))
-            title = self.label(row, name, 13, True)
-            title.grid(row=0, column=1, sticky="w", padx=(6, 8), pady=(6, 0))
-            note = self.label(row, "", 11, False, C["muted"], wraplength=150, justify="left")
-            note.grid(row=1, column=1, sticky="w", padx=(6, 8), pady=(0, 6))
-            self.status_widgets[key].append((dot, note))
-            for widget in (row, dot, title, note):
-                widget.configure(cursor="hand2")
-                widget.bind("<Button-1>", lambda e: self.show_page("connections"))
-                widget.bind("<Enter>", lambda e, r=row: r.configure(fg_color=C["card2"]))
-                widget.bind("<Leave>", lambda e, r=row: r.configure(fg_color="transparent"))
-
-        content = ctk.CTkFrame(root, fg_color="transparent")
-        content.grid(row=0, column=1, sticky="nsew", padx=(8, 16), pady=16)
-        content.grid_columnconfigure(0, weight=1)
-        content.grid_rowconfigure(1, weight=1)
-        self.header = self.label(content, "", 28, True)
-        self.header.grid(row=0, column=0, sticky="w", padx=4, pady=(4, 14))
-        self.content = content
-
-    def new_page(self, name, scroll=False):
-        page = ctk.CTkFrame(self.content, fg_color="transparent")
-        page.grid(row=1, column=0, sticky="nsew")
-        page.grid_columnconfigure(0, weight=1)
-        page.grid_rowconfigure(0, weight=1)
-        self.pages[name] = page
-        if not scroll:
-            return page
-        inner = FastScrollFrame(page, fg_color="transparent", corner_radius=0,
-                                       scrollbar_button_color=C["line"],
-                                       scrollbar_button_hover_color=C["muted"])
-        inner.grid(row=0, column=0, sticky="nsew")
-        inner.grid_columnconfigure(0, weight=1)
-        return inner
-
-    def show_page(self, name):
-        titles = {"home": "Главная", "goals": "Цели", "connections": "Подключения", "view": "Вид и OBS",
-                  "settings": "Общие настройки",
-                  "bans": "Правила отстранений", "bancard": "Карточка отстранения в OBS"}
-        if name in ("bans", "bancard") and not self.bans_built:
-            self.bans_built = True
-            self.build_bans()
-        if name == "view" and not self.view_built:
-            self.view_built = True
-            self.build_view()
-            self.refresh_scene()
-        for key, page in self.pages.items():
-            if key == name:
-                page.grid()
-            else:
-                page.grid_remove()
-        self.header.configure(text=titles[name])
-        for key, button in self.nav.items():
-            active = key == name
-            button.configure(fg_color="#3a3248" if active else "transparent",
-                             text_color="#efe2ff" if active else C["muted"])
-
-    # ---------- главная ----------
-
-    def build_home(self):
-        page = self.new_page("home")
+    def build_overview(self):
+        page = self.new_page("overview")
         page.grid_columnconfigure(0, weight=3)
         page.grid_columnconfigure(1, weight=2)
         page.grid_rowconfigure(0, weight=0)
@@ -3269,18 +3472,671 @@ class App:
         self.next_label.pack(anchor="w", padx=24, pady=(0, 18))
 
         tiers_card = self.card(page)
-        tiers_card.grid(row=2, column=0, sticky="nsew", padx=(0, 7))
+        tiers_card.grid(row=2, column=0, columnspan=2, sticky="nsew")
         self.label(tiers_card, "Ступени", 14, True).pack(anchor="w", padx=24, pady=(18, 6))
         self.home_tiers = FastScrollFrame(tiers_card, fg_color="transparent", height=150)
         self.home_tiers.pack(fill="both", expand=True, padx=10, pady=(0, 12))
 
+
+    # ---------- каркас: узкая панель, заголовок с ползунком плагина, вкладки ----------
+
+    def nav_icon(self, name, color, dot=False):
+        """Значки меню рисуются кодом, чтобы выглядеть одинаково на любой системе."""
+        cache = self.__dict__.setdefault("_icons", {})
+        key = (name, color, dot)
+        if key not in cache:
+            from PIL import Image, ImageDraw
+            s = 4
+            image = Image.new("RGBA", (32 * s, 28 * s), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            w = int(2 * s)
+
+            def line(*points):
+                draw.line([(x * s, y * s) for x, y in points], fill=color, width=w, joint="curve")
+
+            def circle(cx, cy, r):
+                draw.ellipse([(cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s], outline=color, width=w)
+
+            if name == "home":
+                line((6, 13), (16, 4), (26, 13))
+                line((8, 12), (8, 25), (13, 25), (13, 17), (19, 17), (19, 25), (24, 25), (24, 12))
+            elif name == "goal":
+                circle(16, 14, 11)
+                circle(16, 14, 5)
+            elif name == "snow":
+                line((16, 2), (16, 26))
+                line((5.6, 8), (26.4, 20))
+                line((5.6, 20), (26.4, 8))
+            elif name == "ban":
+                circle(16, 14, 11)
+                line((8.5, 6.5), (23.5, 21.5))
+            elif name == "plug":
+                line((12, 3), (12, 9))
+                line((20, 3), (20, 9))
+                line((9, 9), (23, 9), (23, 13), (21, 18), (16, 20), (11, 18), (9, 13), (9, 9))
+                line((16, 20), (16, 26))
+            elif name == "gear":
+                import math
+                circle(16, 14, 7)
+                circle(16, 14, 2.5)
+                for i in range(8):
+                    a = math.pi * i / 4
+                    line((16 + 7 * math.cos(a), 14 + 7 * math.sin(a)), (16 + 11 * math.cos(a), 14 + 11 * math.sin(a)))
+            if dot:
+                draw.ellipse([26 * s, 0, 32 * s, 6 * s], fill=C["good"])
+            cache[key] = ctk.CTkImage(light_image=image, dark_image=image, size=(32, 28))
+        return cache[key]
+
+    def nav_button(self, parent, name, icon, title):
+        button = ctk.CTkButton(parent, text=tr(title), image=self.nav_icon(icon, C["muted"]), compound="top",
+                               width=124, height=62, corner_radius=14, fg_color="transparent",
+                               hover_color=C["card2"], text_color=C["muted"], font=font(12),
+                               command=lambda: self.open_tool(name) if name in TOOLS else self.show_page(name))
+        self.nav[name] = (button, icon)
+        return button
+
+    def nav_group(self, parent, key, title, tools):
+        box = ctk.CTkFrame(parent, fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["line"])
+        box.pack(fill="x", padx=8, pady=(8, 0))
+        head = ctk.CTkButton(box, text=title, width=124, height=34, corner_radius=12, fg_color="transparent",
+                             hover_color=C["card2"], text_color=C["text"], font=font(12, True),
+                             command=lambda: self.toggle_group(key))
+        head.pack(padx=4, pady=3)
+        body = ctk.CTkFrame(box, fg_color="transparent", width=124, height=1)
+        body.pack_propagate(False)
+        for tool in tools:
+            self.nav_button(body, tool, TOOLS[tool][1], TOOLS[tool][0]).pack(pady=(0, 4))
+        group = {"box": box, "head": head, "body": body, "title": title, "tools": tools,
+                 "height": 66 * len(tools), "open": False, "job": None}
+        self.groups[key] = group
+        self.set_group(key, bool(self.store.data["settings"]["nav_open"].get(key, True)), animate=False)
+
+    def set_group(self, key, opened, animate=True):
+        group = self.groups[key]
+        if group["open"] == opened and animate:
+            return
+        group["open"] = opened
+        group["head"].configure(text="%s  %s" % (group["title"], "▴" if opened else "▾"))
+        body = group["body"]
+        if group["job"]:
+            self.root.after_cancel(group["job"])
+            group["job"] = None
+        if opened and not body.winfo_manager():
+            body.pack(padx=4, pady=(0, 2))
+        if not animate:
+            body.configure(height=group["height"])
+            if not opened:
+                body.pack_forget()
+            self.paint_nav()
+            return
+        steps = 9
+
+        def step(i):
+            t = i / steps
+            t = t * t * (3 - 2 * t)
+            body.configure(height=max(1, int(group["height"] * (t if opened else 1 - t))))
+            if i < steps:
+                group["job"] = self.root.after(16, lambda: step(i + 1))
+            else:
+                group["job"] = None
+                if not opened:
+                    body.pack_forget()
+
+        step(1)
+        self.paint_nav()
+
+    def toggle_group(self, key):
+        opened = not self.groups[key]["open"]
+        self.store.data["settings"]["nav_open"] = dict(self.store.data["settings"]["nav_open"], **{key: opened})
+        self.store.save()
+        self.set_group(key, opened)
+
+    def build_shell(self):
+        root = self.root
+        root.grid_columnconfigure(1, weight=1)
+        root.grid_rowconfigure(0, weight=1)
+
+        side = ctk.CTkFrame(root, width=150, fg_color=C["side"], corner_radius=20, border_width=1,
+                            border_color=C["line"])
+        side.grid(row=0, column=0, sticky="ns", padx=(12, 6), pady=12)
+        side.pack_propagate(False)
+        self.label(side, "DINIK", 17, True, C["accent"]).pack(pady=(14, 8))
+        bottom = ctk.CTkFrame(side, fg_color="transparent")
+        bottom.pack(side="bottom", pady=(0, 10))
+        self.nav_button(bottom, "connections", "plug", "Подключения").pack()
+        self.nav_button(bottom, "settings", "gear", "Настройки").pack(pady=(4, 0))
+        self.nav_button(side, "home", "home", "Главная").pack()
+        self.nav_group(side, "obs", "OBS", ["goal", "snow"])
+        self.nav_group(side, "chat", tr("ЧАТ"), ["bans"])
+
+        content = ctk.CTkFrame(root, fg_color="transparent")
+        content.grid(row=0, column=1, sticky="nsew", padx=(6, 12), pady=12)
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_rowconfigure(3, weight=1)
+        self.content = content
+
+        top = ctk.CTkFrame(content, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=4, pady=(2, 10))
+        pills = ctk.CTkFrame(top, fg_color="transparent")
+        pills.pack(side="right")
+        for key, name in (("da", "DonationAlerts"), ("dx", "DonateX"), ("tw", "Twitch")):
+            pill = ctk.CTkFrame(pills, fg_color=C["card"], corner_radius=16, border_width=1,
+                                border_color=C["line"], cursor="hand2")
+            pill.pack(side="left", padx=(8, 0))
+            dot = self.label(pill, "●", 12, False, C["warn"])
+            dot.pack(side="left", padx=(12, 4), pady=3)
+            text = self.label(pill, name, 12, False, C["muted"])
+            text.pack(side="left", padx=(0, 12), pady=3)
+            if key == "tw":
+                self.tw_dot = dot
+            else:
+                self.status_widgets[key].append((dot, None))
+            target = "bans" if key == "tw" else "connections"
+            for widget in (pill, dot, text):
+                widget.configure(cursor="hand2")
+                widget.bind("<Button-1>", lambda e, n=target: self.show_page(n))
+        self.head_switch = ctk.CTkSwitch(top, text="", width=52, switch_width=48, switch_height=26,
+                                         progress_color=C["good"], button_color="#ffffff", fg_color=C["line"],
+                                         command=lambda: self.set_plugin(self.tool, bool(self.head_switch.get())))
+        self.header = self.label(top, "", 24, True)
+        self.header.pack(side="left")
+        self.head_state = self.label(top, "", 12, False, C["muted"])
+        self.head_state.pack(side="left", padx=(12, 0), pady=(6, 0))
+
+        self.tabs = ctk.CTkFrame(content, fg_color="transparent")
+        self.tabs.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 10))
+        self.tab_rows = {}
+        for tool, (_title, _icon, pages) in TOOLS.items():
+            row = ctk.CTkFrame(self.tabs, fg_color="transparent")
+            buttons = {}
+            for page, title in pages:
+                button = ctk.CTkButton(row, text=tr(title), width=110, height=36, corner_radius=12,
+                                       fg_color="transparent", hover_color=C["card2"], text_color=C["muted"],
+                                       font=font(13, True), command=lambda p=page: self.show_page(p))
+                button.pack(side="left", padx=(0, 6))
+                buttons[page] = button
+            self.tab_rows[tool] = (row, buttons)
+
+        self.off_note = ctk.CTkFrame(content, fg_color=C["card"], corner_radius=12, border_width=1,
+                                     border_color=C["warn"])
+        self.label(self.off_note, "Плагин выключен. Включите его ползунком слева от названия.", 13, False,
+                   C["warn"]).pack(anchor="w", padx=16, pady=7)
+
+    def new_page(self, name, scroll=False):
+        page = ctk.CTkFrame(self.content, fg_color="transparent")
+        page.grid(row=3, column=0, sticky="nsew")
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(0, weight=1)
+        self.pages[name] = page
+        if not scroll:
+            return page
+        inner = FastScrollFrame(page, fg_color="transparent", corner_radius=0,
+                                scrollbar_button_color=C["line"],
+                                scrollbar_button_hover_color=C["muted"])
+        inner.grid(row=0, column=0, sticky="nsew")
+        inner.grid_columnconfigure(0, weight=1)
+        return inner
+
+    def open_tool(self, tool):
+        self.show_page(self.last_tab.get(tool) or TOOLS[tool][2][0][0])
+
+    def show_page(self, name):
+        titles = {"home": "Главная", "connections": "Подключения", "settings": "Общие настройки"}
+        if name in ("bans", "bancard") and not self.bans_built:
+            self.bans_built = True
+            self.build_bans()
+        if name == "view" and not self.view_built:
+            self.view_built = True
+            self.build_view()
+            self.refresh_scene()
+        if name in ("cast", "snowfx", "salute", "snowobs") and not self.snow_built:
+            self.snow_built = True
+            self.build_snow()
+        tool = next((t for t, v in TOOLS.items() if name in [p for p, _ in v[2]]), None)
+        self.page, self.tool = name, tool
+        for key, page in self.pages.items():
+            if key == name:
+                page.grid()
+            else:
+                page.grid_remove()
+        for key, (row, buttons) in self.tab_rows.items():
+            if key == tool:
+                row.pack(fill="x")
+                for page, button in buttons.items():
+                    button.configure(fg_color="#3a3248" if page == name else "transparent",
+                                     text_color="#efe2ff" if page == name else C["muted"])
+            else:
+                row.pack_forget()
+        if tool:
+            self.last_tab[tool] = name
+            self.tabs.grid()
+            self.head_switch.pack(side="left", padx=(0, 12), before=self.header)
+            self.header.configure(text=TOOLS[tool][0])
+            for group, data in self.groups.items():
+                if tool in data["tools"] and not data["open"]:
+                    self.set_group(group, True)
+        else:
+            self.tabs.grid_remove()
+            self.head_switch.pack_forget()
+            self.header.configure(text=titles[name])
+        self.painted = {}
+        self.paint_plugins()
+
+    def paint_nav(self):
+        if not hasattr(self, "groups") or not hasattr(self, "page"):
+            return
+        current = self.tool or self.page
+        for name, (button, icon) in self.nav.items():
+            active = name == current
+            dot = name in TOOLS and self.plugin_on(name)
+            state = (active, dot)
+            if self.nav_state.get(name) != state:
+                self.nav_state[name] = state
+                button.configure(fg_color="#3a3248" if active else "transparent",
+                                 text_color="#efe2ff" if active else C["muted"],
+                                 image=self.nav_icon(icon, "#efe2ff" if active else C["muted"], dot))
+        for group in self.groups.values():
+            hidden_here = not group["open"] and current in group["tools"]
+            group["box"].configure(border_color=C["accent2"] if hidden_here else C["line"])
+
+    # ---------- плагины: включить, выключить, состояние ----------
+
+    def plugin_on(self, tool):
+        if tool == "bans":
+            return bool(self.bans.d["enabled"])
+        return bool(self.store.data["plugins"][tool])
+
+    def set_plugin(self, tool, value):
+        if tool == "bans":
+            self.bans.d["enabled"] = value
+            self.store.save()
+            self.refresh_bans()
+        else:
+            self.store.data["plugins"][tool] = value
+            self.store.save()
+            if tool == "goal":
+                self.refresh_scene()
+            elif not value:
+                self.snow.jobs.put(False)
+        self.log("%s: %s" % (TOOLS[tool][0], "плагин включён" if value else "плагин выключен"))
+        self.paint_plugins()
+
+    def plugin_status(self, tool):
+        """(цвет, текст): что сейчас происходит с плагином."""
+        if not self.plugin_on(tool):
+            return C["muted"], "Выключен"
+        if tool == "goal":
+            if any(p.logged_in() for p in self.providers.values()) or \
+                    self.store.data["settings"]["dx_token"].strip():
+                return C["good"], "Работает"
+            return C["warn"], "Подключите площадку донатов"
+        if tool == "snow":
+            if not self.snow_server_ok:
+                return C["bad"], "Порт %d занят: закройте вторую копию" % SNOW_PORT
+            if self.snow.connected("snow"):
+                return C["good"], "Работает"
+            return C["warn"], "Жду OBS: добавьте источник"
+        if not self.bans.logged_in():
+            return C["warn"], "Нужно войти в Twitch"
+        if self.bans.d["dry_run"]:
+            return C["warn"], "Тестовый режим"
+        return C["good"], "Работает"
+
+    def paint(self, widget, **options):
+        """configure только когда значение изменилось: лишние перерисовки заметны."""
+        key = str(widget)
+        if self.painted.get(key) != options:
+            self.painted[key] = options
+            widget.configure(**options)
+
+    def paint_switch(self, switch, on):
+        if bool(switch.get()) != on:
+            switch.select() if on else switch.deselect()
+
+    def paint_plugins(self):
+        if not getattr(self, "tiles", None) or not hasattr(self, "page"):
+            return
+        self.paint(self.count_label, text="ВКЛЮЧЕНО: %d ИЗ %d" % (
+            sum(self.plugin_on(t) for t in TOOLS), len(TOOLS)))
+        for tool, tile in self.tiles.items():
+            color, text = self.plugin_status(tool)
+            on = self.plugin_on(tool)
+            self.paint_switch(tile["switch"], on)
+            self.paint(tile["status"], text="●  " + tr(text), text_color=color)
+            self.paint(tile["card"], border_color=mix(C["card"], C["good"], 0.45) if on else C["line"])
+        if self.tool:
+            color, text = self.plugin_status(self.tool)
+            self.paint_switch(self.head_switch, self.plugin_on(self.tool))
+            self.paint(self.head_state, text=tr(text), text_color=color)
+        else:
+            self.paint(self.head_state, text="")
+        if self.tool and not self.plugin_on(self.tool):
+            self.off_note.grid(row=2, column=0, sticky="ew", padx=2, pady=(0, 10))
+        else:
+            self.off_note.grid_remove()
+        self.paint(self.tw_dot, text_color=C["good"] if self.bans.logged_in() else C["warn"])
+        total, tiers = self.store.data["total"], self.goal.tiers()
+        symbol = self.store.data["settings"]["symbol"]
+        top = tiers[-1]["amount"] if tiers else 0
+        self.paint(self.tile_amount, text="%s из %s" % (money(total, symbol), money(top, symbol)) if top
+                   else money(total, symbol))
+        share = min(1.0, total / top) if top else 0.0
+        if self.painted.get("share") != share:
+            self.painted["share"] = share
+            self.tile_bar.set(share)
+        active = sum(1 for e in self.bans.d["active"] if e["end"] > time.time())
+        self.paint(self.tile_bans, text="Сейчас отстранены: %d" % active)
+        self.paint_nav()
+
+    def plugins_tick(self):
+        self.paint_plugins()
+        if self.snow_built:
+            self.paint_snow()
+        self.root.after(1000, self.plugins_tick)
+
+    # ---------- главная: плашки плагинов и журнал ----------
+
+    def build_dashboard(self):
+        page = self.new_page("home", scroll=True)
+        self.count_label = self.label(page, "", 12, True, C["muted"])
+        self.count_label.grid(row=0, column=0, sticky="w", padx=4, pady=(0, 8))
+        grid = ctk.CTkFrame(page, fg_color="transparent")
+        grid.grid(row=1, column=0, sticky="ew")
+        self.tiles = {}
+        about = {"goal": "Шкала на стриме и ступени цели", "snow": "Снег от чата, персонажи, салют за донат",
+                 "bans": "Отстранения в чате за донат"}
+        for tool, (title, icon, _pages) in TOOLS.items():
+            card = ctk.CTkFrame(grid, fg_color=C["card"], corner_radius=18, border_width=1,
+                                border_color=C["line"], height=232)
+            card.pack_propagate(False)
+            head = ctk.CTkFrame(card, fg_color="transparent")
+            head.pack(fill="x", padx=18, pady=(16, 4))
+            badge = ctk.CTkLabel(head, text="", image=self.nav_icon(icon, C["accent"]), width=40, height=40,
+                                 fg_color="#3a3248", corner_radius=12)
+            badge.pack(side="left")
+            name = self.label(head, title, 16, True)
+            name.pack(side="left", padx=(10, 0))
+            switch = ctk.CTkSwitch(head, text="", width=48, switch_width=44, switch_height=24,
+                                   progress_color=C["good"], button_color="#ffffff", fg_color=C["line"])
+            switch.configure(command=lambda t=tool, s=switch: self.set_plugin(t, bool(s.get())))
+            switch.pack(side="right")
+            desc = self.label(card, about[tool], 12, False, C["muted"], wraplength=260, justify="left")
+            desc.pack(anchor="w", padx=18, pady=(2, 6))
+            foot = ctk.CTkFrame(card, fg_color="transparent")
+            foot.pack(side="bottom", fill="x", padx=18, pady=(0, 12))
+            status = self.label(foot, "", 12, True, C["muted"], wraplength=190, justify="left")
+            status.pack(side="left")
+            more = self.label(foot, "Настроить →", 12, True, C["accent"])
+            more.pack(side="right")
+            extra = ctk.CTkFrame(card, fg_color="transparent")
+            extra.pack(fill="x", padx=18)
+            clickable = [card, head, badge, name, desc, foot, status, more, extra]
+            if tool == "goal":
+                self.tile_bar = ctk.CTkProgressBar(extra, height=12, progress_color=C["accent"], fg_color=C["line"])
+                self.tile_bar.pack(fill="x", pady=(10, 4))
+                self.tile_amount = self.label(extra, "", 12, False, C["muted"])
+                self.tile_amount.pack(anchor="w")
+                clickable += [self.tile_bar, self.tile_amount]
+            elif tool == "snow":
+                row = ctk.CTkFrame(extra, fg_color="transparent")
+                row.pack(anchor="w", pady=(4, 0))
+                clickable.append(row)
+                for role in ("janitor", "dad", "mom", "kidA", "sled"):
+                    face = ctk.CTkLabel(row, text="", image=self.cast_image(role, 58, 56), height=60)
+                    face.pack(side="left", anchor="s", padx=(0, 6))
+                    clickable.append(face)
+            else:
+                self.tile_bans = self.label(extra, "", 12, False, C["muted"])
+                self.tile_bans.pack(anchor="w", pady=(14, 0))
+                clickable.append(self.tile_bans)
+            for widget in clickable:
+                widget.configure(cursor="hand2")
+                widget.bind("<Button-1>", lambda e, t=tool: self.open_tool(t))
+            self.tiles[tool] = {"card": card, "switch": switch, "status": status}
+        self.arrange_tiles(grid, [t["card"] for t in self.tiles.values()], 300, 3)
+
         log_card = self.card(page)
-        log_card.grid(row=2, column=1, sticky="nsew", padx=(7, 0))
-        self.label(log_card, "Журнал событий", 14, True).pack(anchor="w", padx=24, pady=(18, 6))
+        log_card.grid(row=2, column=0, sticky="nsew", padx=6, pady=(8, 6))
+        self.label(log_card, "Журнал событий", 14, True).pack(anchor="w", padx=24, pady=(14, 6))
         self.log_box = ctk.CTkTextbox(log_card, fg_color=C["card2"], text_color=C["muted"], corner_radius=12,
-                                      font=font(12), wrap="word", height=150, border_width=0)
+                                      font=font(12), wrap="word", height=300, border_width=0)
         self.log_box.pack(fill="both", expand=True, padx=18, pady=(0, 18))
         self.log_box.configure(state="disabled")
+
+    def arrange_tiles(self, grid, cards, min_width, most):
+        """Раскладывает карточки в столько колонок, сколько помещается по ширине."""
+        state = {"n": 0}
+
+        def arrange(event=None):
+            width = grid.winfo_width() / self.ui_factor
+            n = most if width <= 1 else max(1, min(most, int(width // min_width)))
+            if n == state["n"]:
+                return
+            state["n"] = n
+            for i in range(most):
+                grid.grid_columnconfigure(i, weight=1 if i < n else 0, uniform="tile" if i < n else "")
+            for i, card in enumerate(cards):
+                card.grid(row=i // n, column=i % n, sticky="nsew", padx=6, pady=6)
+
+        grid.bind("<Configure>", arrange)
+        arrange()
+
+    # ---------- Новый год ----------
+
+    def cast_image(self, role, width, height):
+        cache = self.__dict__.setdefault("_cast_images", {})
+        if (role, width, height) not in cache:
+            from PIL import Image
+            import io
+            image = Image.open(io.BytesIO(base64.b64decode(CAST_ICONS[role]))).convert("RGBA")
+            k = min(width / image.width, height / image.height)
+            size = (max(1, int(image.width * k)), max(1, int(image.height * k)))
+            cache[(role, width, height)] = ctk.CTkImage(light_image=image, dark_image=image, size=size)
+        return cache[(role, width, height)]
+
+    def snow_save(self, key, value):
+        self.snow.d[key] = value
+        self.store.save()
+
+    def snow_switch(self, parent, title, key):
+        switch = ctk.CTkSwitch(parent, text=title, font=font(13), text_color=C["text"],
+                               progress_color=C["accent"], button_color="#ffffff", fg_color=C["line"],
+                               command=lambda: self.snow_save(key, bool(switch.get())))
+        if self.snow.d[key]:
+            switch.select()
+        return switch
+
+    def snow_slider(self, parent, title, low, high, value, caption, command):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=5)
+        self.label(row, title, 13, False, C["muted"], width=170, anchor="w").pack(side="left")
+        note = self.label(row, caption(value), 12, False, C["muted"], width=90, anchor="e")
+        note.pack(side="right")
+        slider = ctk.CTkSlider(row, from_=low, to=high, number_of_steps=int(high - low), width=120,
+                               progress_color=C["accent"], button_color=C["accent"], fg_color=C["line"])
+        slider.set(value)
+
+        def moved(number):
+            number = int(round(number))
+            note.configure(text=caption(number))
+            command(number)
+
+        slider.configure(command=moved)
+        slider.pack(side="left", fill="x", expand=True)
+        return slider, note
+
+    def build_snow(self):
+        d = self.snow.d
+
+        # --- персонажи ---
+        page = self.new_page("cast", scroll=True)
+        grid = ctk.CTkFrame(page, fg_color="transparent")
+        grid.grid(row=0, column=0, sticky="ew")
+        cards, self.nick_boxes = [], {}
+        for role, title in SNOW_ROLES:
+            card = self.card(grid)
+            ctk.CTkLabel(card, text="", image=self.cast_image(role, 130, 92), height=96).pack(pady=(10, 0))
+            self.label(card, title, 15, True).pack(pady=(2, 6))
+            box = ctk.CTkComboBox(card, values=["никто"], height=36, corner_radius=10, border_width=1,
+                                  fg_color=C["card2"], border_color=C["line"], button_color=C["line"],
+                                  button_hover_color=C["muted"], dropdown_fg_color=C["card"],
+                                  dropdown_hover_color=C["line"], text_color=C["text"], font=font(13),
+                                  dropdown_font=font(13), command=lambda v, r=role: self.pin_nick(r, v))
+            box.pack(fill="x", padx=16)
+            box.bind("<Return>", lambda e, r=role: self.pin_nick(r, self.nick_boxes[r].get()))
+            box.bind("<FocusOut>", lambda e, r=role: self.pin_nick(r, self.nick_boxes[r].get()))
+            box.bind("<FocusIn>", lambda e, b=box: b.set("") if b.get() == "никто" else None)
+            self.nick_boxes[role] = box
+            self.button(card, "Позвать", lambda r=role: self.call_role(r), "soft", 110).pack(pady=(8, 14))
+            cards.append(card)
+        self.arrange_tiles(grid, cards, 250, 3)
+        bar = self.card(page)
+        bar.grid(row=1, column=0, sticky="ew", padx=6, pady=(6, 12))
+        self.label(bar, "Когда дворник чистит снег", 14, True).pack(anchor="w", padx=22, pady=(14, 4))
+        self.snow_switch(bar, "Тайм-аут тому, кто за ним закреплён", "timeout").pack(anchor="w", padx=22, pady=5)
+        self.snow_switch(bar, "Писать в чат, что он ушёл чистить снег", "chatmsg").pack(anchor="w", padx=22, pady=5)
+        self.snow_twitch = self.label(bar, "", 12, True, C["muted"], wraplength=640, justify="left")
+        self.snow_twitch.pack(anchor="w", padx=22, pady=(4, 4))
+        self.button(bar, "Войти через Twitch", self.tw_login, "soft", 190).pack(anchor="w", padx=22, pady=(0, 6))
+        self.label(bar, "Ник можно выбрать из тех, кто пишет в чате, или вписать. Из чата (вы и модераторы): "
+                   "!дворник ник, !снегоход ник, !папа ник; !дворник - открепляет.", 12, False, C["muted"],
+                   wraplength=640, justify="left").pack(anchor="w", padx=22, pady=(0, 14))
+
+        # --- снег ---
+        page = self.new_page("snowfx", scroll=True)
+        card = self.section(page, 0, 0, "Снег", span=2)
+        labels = [tr(title) for _mode, title in SNOW_MODES]
+        self.mode_seg = ctk.CTkSegmentedButton(
+            card, values=labels, height=38, fg_color=C["card2"], selected_color="#6b4fb0",
+            selected_hover_color="#6b4fb0", unselected_color=C["card2"], text_color="#efe2ff", font=font(13, True),
+            command=lambda label: self.set_snow_mode(SNOW_MODES[labels.index(label)][0]))
+        self.mode_seg.pack(fill="x", padx=22, pady=(4, 8))
+        for mode, title in SNOW_MODES:
+            if d["mode"] == mode:
+                self.mode_seg.set(tr(title))
+        level = 12 if d["mode"] == "chat" else int(round(float(d["mode"]) * 100))
+        self.strength, self.strength_note = self.snow_slider(
+            card, "Сила вручную", 0, 100, level, lambda v: "%d%%" % v,
+            lambda v: self.set_snow_mode("%g" % (v / 100.0), slider=True))
+        self.snow_slider(card, "Размер персонажей", 50, 160, d["size"], lambda v: "%d%%" % v,
+                         lambda v: self.snow_save("size", v))
+        self.snow_slider(card, "Персонажи выходят", 1, 15, d["every"], lambda v: tr("раз в %d мин") % v,
+                         lambda v: self.snow_save("every", v))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(10, 4))
+        for text, cmd, width in (("Насыпать сугробы", "drifts", 160), ("Убрать сугробы", "clear", 150),
+                                 ("Сменить ветер", "wind", 140), ("Растопить снеговика", "melt", 180)):
+            self.button(row, text, lambda c=cmd: self.snow_command(c), "soft", width).pack(
+                side="left", padx=(0, 8), pady=4)
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(6, 18))
+        self.label(row, "Канал Twitch", 13, False, C["muted"], width=170, anchor="w").pack(side="left")
+        channel = self.entry(row, 260, "как у входа в Twitch", value=d["channel"])
+        channel.pack(side="left")
+
+        def set_channel(event=None):
+            text = channel.get().strip().lower().rstrip("/").rsplit("/", 1)[-1].lstrip("#@")
+            self.snow_save("channel", re.sub(r"[^a-z0-9_]", "", text))
+
+        channel.bind("<Return>", set_channel)
+        channel.bind("<FocusOut>", set_channel)
+
+        # --- салют ---
+        page = self.new_page("salute", scroll=True)
+        card = self.section(page, 0, 0, "Салют", span=2)
+        self.label(card, "На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует "
+                   "верхний слой OBS.", 12, False, C["muted"], wraplength=640, justify="left").pack(
+            anchor="w", padx=22, pady=(0, 6))
+        self.snow_switch(card, "Салют на любой донат", "salute").pack(anchor="w", padx=22, pady=6)
+        self.button(card, "Проверить салют", self.test_salute, "primary", 190).pack(anchor="w", padx=22,
+                                                                                  pady=(6, 18))
+
+        # --- подключение к OBS ---
+        page = self.new_page("snowobs", scroll=True)
+        card = self.section(page, 0, 0, "Два источника в OBS", span=2)
+        self.label(card, "Источники → «+» → Браузер → «Локальный файл». Ширина 1920, высота 1080.", 12, False,
+                   C["muted"], wraplength=640, justify="left").pack(anchor="w", padx=22, pady=(0, 6))
+        for title, name in (("1. Снег и персонажи: поставить позади захвата браузера", "snow.html"),
+                            ("2. Фейерверки: поставить поверх всего", "salute.html")):
+            self.label(card, title, 13, True).pack(anchor="w", padx=22, pady=(8, 2))
+            path = os.path.join(OVERLAY_DIR, name)
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", padx=22, pady=(0, 4))
+            self.button(row, "Скопировать путь", lambda p=path: self.copy_text(p), "soft", 170).pack(
+                side="right", padx=(12, 0))
+            field = self.entry(row, 200, value=path)
+            field.configure(state="readonly")
+            field.pack(side="left", fill="x", expand=True)
+        self.obs_state = self.label(card, "", 13, True, C["muted"], wraplength=640, justify="left")
+        self.obs_state.pack(anchor="w", padx=22, pady=(10, 18))
+        self.paint_snow()
+
+    def set_snow_mode(self, mode, slider=False):
+        self.snow_save("mode", mode)
+        if slider:
+            for value, title in SNOW_MODES:
+                self.mode_seg.set(tr(title) if value == mode else "")
+                if value == mode:
+                    break
+        elif mode != "chat":
+            number = int(round(float(mode) * 100))
+            self.strength.set(number)
+            self.strength_note.configure(text="%d%%" % number)
+
+    def pin_nick(self, role, value):
+        value = "" if value.strip() in ("", "никто") else value.strip().lstrip("@")
+        if value != self.snow.d["nicks"].get(role, ""):
+            self.snow.pin(role, value)
+            self.log("Новый год: %s - %s" % (dict(SNOW_ROLES)[role], value or "никто"))
+        self.paint_snow(force=role)
+
+    def call_role(self, role):
+        self.pin_nick(role, self.nick_boxes[role].get())
+        if self.snow_command("call", role=role):
+            self.log("Новый год: выходит %s" % dict(SNOW_ROLES)[role].lower())
+
+    def snow_command(self, cmd, **extra):
+        if not self.snow.on:
+            self.log("Новый год: сначала включите плагин ползунком.")
+            return False
+        if not self.snow.connected("snow"):
+            self.log("Новый год: OBS не отвечает. Добавьте источник snow.html (вкладка «Подключить к OBS»).")
+            return False
+        self.snow.push(cmd, **extra)
+        return True
+
+    def test_salute(self):
+        if not self.snow.salute():
+            self.log("Новый год: сначала включите плагин ползунком.")
+        elif not self.snow.connected("sky"):
+            self.log("Салют: не вижу верхний слой salute.html в OBS.")
+
+    def paint_snow(self, force=None):
+        focus = str(self.root.focus_get() or "") if self.root.winfo_exists() else ""
+        names = sorted(set(self.snow.chatters) | set(self.bans.chat_cache[1]))[:40]
+        for role, box in self.nick_boxes.items():
+            values = ["никто"] + names
+            if list(box.cget("values")) != values:
+                box.configure(values=values)
+            if role != force and focus.startswith(str(box)):
+                continue
+            nick = self.snow.d["nicks"].get(role, "") or "никто"
+            if box.get() != nick:
+                box.set(nick)
+            self.paint(box, text_color=C["muted"] if nick == "никто" else C["text"])
+        if not self.bans.logged_in():
+            self.paint(self.snow_twitch, text="● Twitch не подключён: дворник выйдет без тайм-аута",
+                       text_color=C["warn"])
+        elif not self.snow.can_say():
+            self.paint(self.snow_twitch, text="● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз",
+                       text_color=C["warn"])
+        else:
+            self.paint(self.snow_twitch, text="● Twitch подключён (тот же вход, что для отстранений)",
+                       text_color=C["good"])
+        main, sky = self.snow.connected("snow"), self.snow.connected("sky")
+        self.paint(self.obs_state, text="OBS: снег %s, фейерверки %s" % (
+            "подключён" if main else "не вижу", "подключены" if sky else "не вижу"),
+            text_color=C["good"] if main and sky else C["warn"])
 
     # ---------- цели ----------
 
@@ -3742,7 +4598,7 @@ class App:
         state = {"n": 0}
 
         def arrange(event=None):
-            n = 2 if pair.winfo_width() / self.ui_factor >= 980 else 1
+            n = 2 if pair.winfo_width() / self.ui_factor >= 1100 else 1
             if state["n"] == n:
                 return
             state["n"] = n
@@ -3947,6 +4803,7 @@ class App:
         """Лёгкое обновление: только сцена, файл для OBS и превью (для настроек вида)."""
         snapshot = self.goal.snapshot()
         snapshot["scene"] = build_scene(snapshot, self.store.data["settings"]["view"])
+        snapshot["off"] = not self.store.data["plugins"]["goal"]
         write_overlay_state(snapshot)
         self.update_preview(snapshot)
         for key, swatch in self.swatches.items():
@@ -3982,6 +4839,7 @@ class App:
             color = self.store.data["settings"][key]
             swatch.configure(fg_color=color, hover_color=color)
         snapshot["scene"] = build_scene(snapshot, self.store.data["settings"]["view"])
+        snapshot["off"] = not self.store.data["plugins"]["goal"]
         write_overlay_state(snapshot)
         self.update_preview(snapshot)
 
@@ -3990,7 +4848,8 @@ class App:
         color = status_color(text)
         for dot, note in self.status_widgets[key]:
             dot.configure(text_color=color)
-            note.configure(text=text)
+            if note is not None:
+                note.configure(text=text)
 
     def log(self, text):
         stamp = time.strftime("%H:%M:%S")
@@ -4043,6 +4902,8 @@ class App:
 
     def on_donation(self, source, event):
         name = self.providers[source].name
+        if self.snow.d["salute"]:
+            self.snow.salute(self.store.data["total"] + float(event["amount"] or 0))
         if self.bans.d["enabled"] and event.get("message"):
             threading.Thread(target=self.run_ban_action, args=(event,), daemon=True).start()
         if event["amount"] is None:
@@ -4094,6 +4955,7 @@ class App:
             self.on_donation(item[1], item[2])
         elif kind == "log":
             self.log(item[1])
+            self.paint_plugins()
         elif kind == "bans":
             self.refresh_bans()
         elif kind == "testresult":
@@ -4399,6 +5261,10 @@ class App:
 
     def run_test(self):
         """Полный тестовый донат: те же шаги, что у настоящего (решение, Twitch, карточка в OBS)."""
+        if not self.bans.d["enabled"]:
+            self.test_result.configure(text="Сначала включите плагин ползунком слева от названия.",
+                                       text_color=C["warn"])
+            return
         try:
             amount = float(self.test_amount.get().replace(",", ".").replace(" ", ""))
         except ValueError:
@@ -4840,7 +5706,6 @@ class App:
             side="left")
 
         rules = self.section(right, 1, 0, "Правила")
-        self.b_switch(rules, "Отстранения включены", "enabled")
         self.b_switch(rules, "Тестовый режим (без отправки в Twitch)", "dry_run")
         self.b_field(rules, "₽ за 1 минуту", "rub_per_minute", "float", 120, 10)
         self.b_field(rules, "Максимум, минут", "max_minutes", "int", 120, 5)
@@ -5029,11 +5894,18 @@ class App:
         seg.set(min(values, key=lambda v: abs(int(v[:-1]) - current)))
         seg.pack(fill="x")
 
+        speak = self.section(left, 1, 0, "Язык")
+        lang = ctk.CTkSegmentedButton(speak, values=["RU", "EN"], command=self.change_lang, height=38,
+                                      fg_color=C["card2"], selected_color="#6b4fb0", selected_hover_color="#6b4fb0",
+                                      unselected_color=C["card2"], text_color="#efe2ff", font=font(13, True))
+        lang.set(LANG.upper())
+        lang.pack(fill="x", padx=22, pady=(4, 18))
+
         about = self.section(right, 0, 0, "О программе")
-        self.label(about, "Donation Tools", 22, True).pack(anchor="w", padx=22, pady=(0, 2))
+        self.label(about, "DINIK Tools", 22, True).pack(anchor="w", padx=22, pady=(0, 2))
         self.label(about, "%s %s  (%s %s)" % (tr("Версия"), APP_VERSION, tr("сборка от"), APP_DATE), 14, False,
                    C["accent"]).pack(anchor="w", padx=22, pady=(0, 10))
-        self.label(about, "Цель по донатам с DonationAlerts и DonateX для OBS и отстранения в чате Twitch за донаты.",
+        self.label(about, "Полезные инструменты для стрима: цель донатов, новогодние снег и персонажи, отстранения за донат.",
                    12, False, C["muted"], justify="left", wraplength=320).pack(anchor="w", padx=22, pady=(0, 8))
         self.label(about, "Разработана dinik при помощи Claude (Anthropic).", 13, False, C["text"], justify="left",
                    wraplength=320).pack(anchor="w", padx=22, pady=(0, 18))
@@ -5062,6 +5934,7 @@ class App:
             write_bans_state(state)
         except Exception:
             pass
+        self.snow.stop()
         self.stop.set()
         self.wake.set()
         self.store.save()
