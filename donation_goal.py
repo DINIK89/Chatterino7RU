@@ -2930,7 +2930,7 @@ def mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-APP_VERSION = "3.3"
+APP_VERSION = "3.4"
 APP_DATE = "24.12.2026"
 
 
