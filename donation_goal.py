@@ -90,7 +90,8 @@ DEFAULT_DATA = {
     "bans": {},
     "plugins": {"goal": True, "snow": True},
     "snow": {"key": "", "channel": "", "mode": "chat", "size": 100, "every": 3, "nicks": {},
-             "salute": True, "timeout": True, "chatmsg": True},
+             "salute": True, "salute_min": 0, "sound": True, "volume": 70,
+             "timeout": True, "timeouts": {}, "chatmsg": True},
 }
 
 
@@ -2145,6 +2146,10 @@ SNOW_ROLES = [("janitor", "Дворник"), ("sled", "Снегоход"), ("dad
               ("kidA", "Сын"), ("kidB", "Дочь"), ("bum", "Бомж")]
 SNOW_CHAT_WORDS = {"дворник": "janitor", "снегоход": "sled", "папа": "dad", "мама": "mom",
                    "сын": "kidA", "дочь": "kidB", "бомж": "bum"}
+# что писать в чат и в причину тайм-аута, когда персонаж выходит на экран
+SNOW_JOBS = {"janitor": "чистить снег", "sled": "кататься на снегоходе", "dad": "гулять во двор",
+             "mom": "гулять во двор", "kidA": "играть в снежки", "kidB": "играть в снежки",
+             "bum": "бродить по сугробам"}
 SNOW_MODES = [("chat", "По чату"), ("0.12", "Тихо"), ("0.5", "Оживление"), ("1", "Пурга")]
 
 
@@ -2181,7 +2186,7 @@ def ensure_snow_html(key):
 
 
 class SnowHub:
-    """Настройки новогоднего оверлея, команды для OBS и тайм-аут тому, кто закреплён за дворником."""
+    """Настройки новогоднего оверлея, команды для OBS и тайм-аут тем, кто закреплён за персонажами."""
 
     def __init__(self, store, bans, log=None, changed=None, now=time.time):
         self.store = store
@@ -2195,7 +2200,9 @@ class SnowHub:
         self.seen = {"snow": 0, "sky": 0}
         self.chatters = []
         self.jobs = queue.Queue()
-        self.timed_out = None           # (user_id, имя, логин) пока дворник на экране
+        self.present = set()            # какие персонажи сейчас на экране
+        self.timed_out = {}             # роль -> (user_id, имя, логин), пока персонаж на экране
+        self.beat = 0                   # когда OBS последний раз сообщал, кто на экране
         self.server = None
         if not self.d["key"]:
             self.d["key"] = secrets.token_urlsafe(16)
@@ -2226,6 +2233,11 @@ class SnowHub:
     def call(self, role):
         self.push("call", role=role)
 
+    def wants_salute(self, amount):
+        """Салют на этот донат? amount - в рублях, None - валюта без курса."""
+        low = float(self.d["salute_min"] or 0)
+        return bool(self.d["salute"]) and (low <= 0 or (amount is not None and float(amount) >= low))
+
     def salute(self, total=0):
         if not self.on:
             return False
@@ -2245,13 +2257,16 @@ class SnowHub:
         self.store.save()
         self.changed()
 
-    def state(self):
+    def state(self, layer="snow"):
         d = self.d
+        # звук играет только один слой, иначе он двоится: снег, а без него - верхний
+        sound = bool(d["sound"]) and (layer == "snow" or not self.connected("snow"))
         with self.lock:
             now = int(self.now() * 1000)
             cmds = [c for c in self.cmds if now - c["id"] < 15000]
             return {"on": self.on, "seq": self.last_id, "cmds": cmds, "channel": self.channel(),
-                    "mode": d["mode"], "every": d["every"], "size": d["size"], "nicks": d["nicks"]}
+                    "mode": d["mode"], "every": d["every"], "size": d["size"], "nicks": d["nicks"],
+                    "sound": sound, "volume": d["volume"]}
 
     def handle_event(self, event):
         kind = event.get("type")
@@ -2267,78 +2282,109 @@ class SnowHub:
                 self.pin(role, "" if arg == "-" else arg)
                 self.log("Новый год: %s - %s (команда из чата)" % (dict(SNOW_ROLES)[role],
                                                                    "никто" if arg == "-" else arg))
-        elif kind == "janitor":
-            self.jobs.put(bool(event.get("on")))
+        elif kind == "onscreen":
+            roles = event.get("roles")
+            if isinstance(roles, list):
+                self.beat = self.now()
+                self.jobs.put({str(r) for r in roles if str(r) in SNOW_JOBS})
 
-    # ----- тайм-аут дворнику (по очереди в своём потоке) -----
+    # ----- тайм-аут тем, кто закреплён за персонажами (по очереди в своём потоке) -----
 
     def work(self):
         while True:
-            on = self.jobs.get()
-            if on is None:
+            try:
+                roles = self.jobs.get(timeout=3)
+            except queue.Empty:
+                # OBS закрыли или выключили: всех возвращаем
+                if not self.present or self.now() - self.beat < 15:
+                    continue
+                roles = set()
+            if roles is None:
                 return
             try:
-                self.janitor(on)
+                self.onscreen(roles)
             except Exception as problem:  # сеть и API не должны ронять программу
-                self.log("Дворник: ошибка %s" % problem)
+                self.log("Новый год: ошибка тайм-аута %s" % problem)
 
-    def janitor(self, on):
-        self.release()
-        nick = self.d["nicks"].get("janitor", "")
-        if not on or not (self.on and self.d["timeout"] and nick):
+    def timeout_on(self, role):
+        d = self.d
+        return bool(d["timeouts"].get(role, role == "janitor" and d["timeout"]))
+
+    def onscreen(self, roles):
+        came, self.present = roles - self.present, set(roles)
+        # персонаж ушёл, или для него выключили тайм-аут
+        for role in list(self.timed_out):
+            if role not in roles or not (self.on and self.timeout_on(role)):
+                self.release(role)
+        for role in (r for r, _ in SNOW_ROLES if r in came):
+            self.take(role)
+
+    def take(self, role):
+        nick = self.d["nicks"].get(role, "")
+        if not (self.on and self.timeout_on(role) and nick):
             return
-        bans = self.bans
+        bans, who, nick_l = self.bans, dict(SNOW_ROLES)[role], nick.lower()
+        for other in self.timed_out.values():
+            if other[2] == nick_l:      # тот же человек уже отстранён из-за другого персонажа
+                self.timed_out[role] = other
+                return
         if not LOGIN_RE.fullmatch(nick):
-            return self.log("Дворник %s: для тайм-аута нужен логин латиницей." % nick)
+            return self.log("%s %s: для тайм-аута нужен логин латиницей." % (who, nick))
         if not bans.ready():
-            return self.log("Дворник: Twitch не подключён, %s без тайм-аута." % nick)
+            return self.log("%s: Twitch не подключён, %s без тайм-аута." % (who, nick))
         if bans.find_active(nick):
-            return self.log("Дворник: %s уже отстранён за донат." % nick)
-        user = bans.get_user(nick.lower())
+            return self.log("%s: %s уже отстранён за донат." % (who, nick))
+        user = bans.get_user(nick_l)
         if not user:
-            return self.log("Дворник: не нашла на Twitch «%s»." % nick)
+            return self.log("%s: не нашла на Twitch «%s»." % (who, nick))
         if user["id"] == bans.d["user_id"]:
-            return self.log("Дворник: себя отстранить нельзя.")
+            return self.log("%s: себя отстранить нельзя." % who)
         mods = bans.group_members("mods", force=True)
         if mods is None:
-            return self.log("Дворник: не смогла проверить модераторов, войдите в Twitch ещё раз.")
-        if nick.lower() in mods:
-            return self.log("Дворник: %s модератор, без тайм-аута." % nick)
-        # 4 минуты - запас на случай, если OBS закроют; обычно снимаем сразу, как дворник уйдёт
-        status, _ = bans.twitch_ban(user["id"], 4, "Чистит снег")
+            return self.log("%s: не смогла проверить модераторов, войдите в Twitch ещё раз." % who)
+        if nick_l in mods:
+            return self.log("%s: %s модератор, без тайм-аута." % (who, nick))
+        # 5 минут - запас на случай сбоя; обычно снимаем сразу, как персонаж уйдёт
+        status, _ = bans.twitch_ban(user["id"], 5, "Пора %s" % SNOW_JOBS[role])
         if status != 200:
-            return self.log("Дворник: Twitch не дал тайм-аут %s: %s" % (nick, LAST_HTTP_ERROR[0] or status))
+            return self.log("%s: Twitch не дал тайм-аут %s: %s" % (who, nick, LAST_HTTP_ERROR[0] or status))
         name = user.get("display_name") or nick
-        self.timed_out = (user["id"], name, nick.lower())
-        self.log("Дворник: %s ушёл чистить снег (тайм-аут до конца уборки)." % name)
+        self.timed_out[role] = (user["id"], name, nick_l)
+        self.log("%s: %s в тайм-ауте, пока персонаж на экране." % (who, name))
         if self.d["chatmsg"]:
-            self.say("❄️ %s покидает чат, чтобы почистить снег. Скоро вернётся!" % name)
+            self.say("❄️ %s уходит из чата: пора %s. Скоро вернётся!" % (name, SNOW_JOBS[role]))
 
-    def release(self):
-        if not self.timed_out:
+    def release(self, role):
+        entry = self.timed_out.pop(role, None)
+        if not entry:
             return
-        user_id, name, login = self.timed_out
-        self.timed_out = None
-        if self.bans.find_active(login):  # пока чистил, прилетел бан за донат: его не снимаем
+        user_id, name, login = entry
+        if any(other[2] == login for other in self.timed_out.values()):
+            return
+        if self.bans.find_active(login):  # пока гулял, прилетел бан за донат: его не снимаем
             return
         if self.bans.ready():
             status, _ = self.bans.twitch_unban(user_id)
             if status in (200, 204):
-                self.log("Дворник: %s вернулся в чат." % name)
+                self.log("%s: %s вернулся в чат." % (dict(SNOW_ROLES)[role], name))
+
+    def release_all(self):
+        for role in list(self.timed_out):
+            self.release(role)
 
     def can_say(self):
         return TW_WRITE_SCOPE in self.bans.d["scopes"].split()
 
     def say(self, message):
         if not self.can_say():
-            return self.log("Дворник: чтобы писать в чат, нажмите «Войти через Twitch» ещё раз.")
+            return self.log("Новый год: чтобы писать в чат, нажмите «Войти через Twitch» ещё раз.")
         payload = json.dumps({"broadcaster_id": self.bans.d["user_id"], "sender_id": self.bans.d["user_id"],
                               "message": message})
         headers = dict(self.bans.headers(), **{"Content-Type": "application/json"})
         status, _ = self.bans.http("https://api.twitch.tv/helix/chat/messages", "POST", headers=headers,
                                    raw=payload.encode("utf-8"))
         if status != 200:
-            self.log("Дворник: сообщение в чат не отправилось (%s)." % (LAST_HTTP_ERROR[0] or status))
+            self.log("Новый год: сообщение в чат не отправилось (%s)." % (LAST_HTTP_ERROR[0] or status))
 
     # ----- локальный сервер для OBS -----
 
@@ -2374,7 +2420,7 @@ class SnowHub:
                 layer = query.get("layer", ["snow"])[0]
                 if layer in hub.seen:
                     hub.seen[layer] = hub.now()
-                self.reply(200, hub.state())
+                self.reply(200, hub.state(layer))
 
             def do_POST(self):
                 path, _query, good = self.query()
@@ -2407,7 +2453,7 @@ class SnowHub:
 
     def stop(self):
         try:
-            self.release()
+            self.release_all()
         except Exception:
             pass
         self.jobs.put(None)
@@ -2762,7 +2808,8 @@ EN.update({
     "Язык изменён, программа перезапустится.": "Language changed, the program will restart.",
 })
 EN.update({'ЧАТ': 'CHAT', 'Баны': 'Bans', 'Цель донатов': 'Donation goal', 'Новый год': 'New Year', 'Обзор': 'Overview', 'Персонажи': 'Characters', 'Снег': 'Snow', 'Салют': 'Fireworks', 'Подключить к OBS': 'Add to OBS', 'Подключения': 'Connections', 'Настройки': 'Settings', 'Главная': 'Home', 'Плагин выключен. Включите его ползунком слева от названия.': 'The plugin is off. Turn it on with the switch left of the title.', 'Выключен': 'Off', 'Работает': 'Working', 'Подключите площадку донатов': 'Connect a donation service', 'Жду OBS: добавьте источник': 'Waiting for OBS: add the source', 'Нужно войти в Twitch': 'Sign in to Twitch', 'Тестовый режим': 'Test mode', 'Настроить →': 'Settings →', 'Шкала на стриме и ступени цели': 'On-stream bar and goal tiers', 'Снег от чата, персонажи, салют за донат': 'Chat-driven snow, characters, donation fireworks', 'Отстранения в чате за донат': 'Chat timeouts for donations', 'ВКЛЮЧЕНО: %d ИЗ %d': 'ENABLED: %d OF %d', 'Сейчас отстранены: %d': 'Timed out now: %d', '%s из %s': '%s of %s', 'Дворник': 'Janitor', 'Снегоход': 'Snowmobile', 'Папа': 'Dad', 'Мама': 'Mom', 'Сын': 'Son', 'Дочь': 'Daughter', 'Бомж': 'Drifter', 'Позвать': 'Call', 'Когда дворник чистит снег': 'While the janitor clears snow', 'Тайм-аут тому, кто за ним закреплён': 'Time out the chatter assigned to him', 'Писать в чат, что он ушёл чистить снег': 'Post in chat that they left to clear snow', 'По чату': 'By chat', 'Тихо': 'Calm', 'Оживление': 'Lively', 'Пурга': 'Blizzard', 'Сила вручную': 'Manual strength', 'Размер персонажей': 'Character size', 'Персонажи выходят': 'Characters appear', 'раз в %d мин': 'every %d min', 'Насыпать сугробы': 'Add drifts', 'Убрать сугробы': 'Clear drifts', 'Сменить ветер': 'Change wind', 'Растопить снеговика': 'Melt the snowman', 'Канал Twitch': 'Twitch channel', 'Салют на любой донат': 'Fireworks on any donation', 'Проверить салют': 'Test fireworks', 'Два источника в OBS': 'Two sources in OBS', 'Скопировать путь': 'Copy path', 'Язык': 'Language'})
-EN.update({'● Twitch подключён (тот же вход, что для отстранений)': '● Twitch connected (same sign-in as for timeouts)', '● Twitch не подключён: дворник выйдет без тайм-аута': '● Twitch not connected: the janitor will come without a timeout', '● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз': '● Twitch connected. Sign in again to let the program post in chat', 'На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует верхний слой OBS.': 'On a donation all characters run out, stick rockets in the snow and launch them. The top OBS layer draws the fireworks.', 'как у входа в Twitch': 'same as Twitch sign-in'})
+EN.update({'Тайм-аут на выходе': 'Timeout while out', 'Тайм-аут, пока персонаж на экране': 'Timeout while a character is on screen', 'Включается ползунком у каждого персонажа. Действует на того, чей ник закреплён за ним, и снимается, когда персонаж уходит. На салюте тайм-аутов нет.': 'Toggle it on each character. It applies to the viewer pinned to that character and is lifted when the character leaves. No timeouts during fireworks.', 'Писать в чат, что зритель ушёл гулять': 'Say in chat that the viewer went for a walk', 'Салют на донат': 'Fireworks on donation', 'От какой суммы, ₽': 'Minimum amount, ₽', 'Любой': 'Any', 'или своя': 'or custom', 'сумма': 'amount', 'Звуки фейерверков': 'Firework sounds', 'Громкость': 'Volume', 'Звук идёт из браузерного источника. Чтобы управлять им в микшере OBS, включите в свойствах источника snow.html «Управлять звуком через OBS».': 'The sound comes from the browser source. To control it in the OBS mixer, enable "Control audio via OBS" in the snow.html source properties.'})
+EN.update({'● Twitch подключён (тот же вход, что для отстранений)': '● Twitch connected (same sign-in as for timeouts)', '● Twitch не подключён: персонажи выйдут без тайм-аута': '● Twitch not connected: characters will come without a timeout', '● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз': '● Twitch connected. Sign in again to let the program post in chat', 'На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует верхний слой OBS.': 'On a donation all characters run out, stick rockets in the snow and launch them. The top OBS layer draws the fireworks.', 'как у входа в Twitch': 'same as Twitch sign-in'})
 LANG = "ru"
 _EN_PATTERNS = []
 
@@ -2883,7 +2930,7 @@ def mix(c1, c2, t):
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 APP_DATE = "24.12.2026"
 
 
@@ -3987,14 +4034,22 @@ class App:
             box.bind("<FocusOut>", lambda e, r=role: self.pin_nick(r, self.nick_boxes[r].get()))
             box.bind("<FocusIn>", lambda e, b=box: b.set("") if b.get() == "никто" else None)
             self.nick_boxes[role] = box
-            self.button(card, "Позвать", lambda r=role: self.call_role(r), "soft", 110).pack(pady=(8, 14))
+            switch = ctk.CTkSwitch(card, text="Тайм-аут на выходе", font=font(12), text_color=C["text"],
+                                   progress_color=C["accent"], button_color="#ffffff", fg_color=C["line"])
+            switch.configure(command=lambda r=role, w=switch: self.set_timeout(r, bool(w.get())))
+            if self.snow.timeout_on(role):
+                switch.select()
+            switch.pack(pady=(10, 0))
+            self.button(card, "Позвать", lambda r=role: self.call_role(r), "soft", 110).pack(pady=(10, 14))
             cards.append(card)
         self.arrange_tiles(grid, cards, 210, 4)
         bar = self.card(page)
         bar.grid(row=1, column=0, sticky="ew", padx=6, pady=(6, 12))
-        self.label(bar, "Когда дворник чистит снег", 14, True).pack(anchor="w", padx=22, pady=(14, 4))
-        self.snow_switch(bar, "Тайм-аут тому, кто за ним закреплён", "timeout").pack(anchor="w", padx=22, pady=5)
-        self.snow_switch(bar, "Писать в чат, что он ушёл чистить снег", "chatmsg").pack(anchor="w", padx=22, pady=5)
+        self.label(bar, "Тайм-аут, пока персонаж на экране", 14, True).pack(anchor="w", padx=22, pady=(14, 4))
+        self.label(bar, "Включается ползунком у каждого персонажа. Действует на того, чей ник закреплён за ним, "
+                   "и снимается, когда персонаж уходит. На салюте тайм-аутов нет.", 12, False, C["muted"],
+                   wraplength=640, justify="left").pack(anchor="w", padx=22, pady=(0, 4))
+        self.snow_switch(bar, "Писать в чат, что зритель ушёл гулять", "chatmsg").pack(anchor="w", padx=22, pady=5)
         self.snow_twitch = self.label(bar, "", 12, True, C["muted"], wraplength=640, justify="left")
         self.snow_twitch.pack(anchor="w", padx=22, pady=(4, 4))
         self.button(bar, "Войти через Twitch", self.tw_login, "soft", 190).pack(anchor="w", padx=22, pady=(0, 6))
@@ -4047,7 +4102,29 @@ class App:
         self.label(card, "На донат все персонажи выбегают, втыкают ракеты в снег и запускают. Фейерверки рисует "
                    "верхний слой OBS.", 12, False, C["muted"], wraplength=640, justify="left").pack(
             anchor="w", padx=22, pady=(0, 6))
-        self.snow_switch(card, "Салют на любой донат", "salute").pack(anchor="w", padx=22, pady=6)
+        self.snow_switch(card, "Салют на донат", "salute").pack(anchor="w", padx=22, pady=6)
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=5)
+        self.label(row, "От какой суммы, ₽", 13, False, C["muted"], width=170, anchor="w").pack(side="left")
+        self.salute_sums = [(tr("Любой"), 0), ("50", 50), ("100", 100), ("200", 200)]
+        self.salute_seg = ctk.CTkSegmentedButton(
+            row, values=[title for title, _ in self.salute_sums], height=34, fg_color=C["card2"],
+            selected_color="#6b4fb0", selected_hover_color="#6b4fb0", unselected_color=C["card2"],
+            text_color="#efe2ff", font=font(13, True),
+            command=lambda title: self.set_salute_min(dict(self.salute_sums)[title]))
+        self.salute_seg.pack(side="left")
+        self.label(row, "или своя", 12, False, C["muted"]).pack(side="left", padx=(14, 8))
+        self.salute_own = self.entry(row, 90, "сумма", justify="center")
+        self.salute_own.pack(side="left")
+        self.salute_own.bind("<Return>", lambda e: self.own_salute_min())
+        self.salute_own.bind("<FocusOut>", lambda e: self.own_salute_min())
+        self.paint_salute_min()
+        self.snow_switch(card, "Звуки фейерверков", "sound").pack(anchor="w", padx=22, pady=(10, 6))
+        self.snow_slider(card, "Громкость", 0, 100, d["volume"], lambda v: "%d%%" % v,
+                         lambda v: self.snow_save("volume", v))
+        self.label(card, "Звук идёт из браузерного источника. Чтобы управлять им в микшере OBS, включите в свойствах "
+                   "источника snow.html «Управлять звуком через OBS».", 12, False, C["muted"], wraplength=640,
+                   justify="left").pack(anchor="w", padx=22, pady=(2, 6))
         self.button(card, "Проверить салют", self.test_salute, "primary", 190).pack(anchor="w", padx=22,
                                                                                   pady=(6, 18))
 
@@ -4082,6 +4159,40 @@ class App:
             number = int(round(float(mode) * 100))
             self.strength.set(number)
             self.strength_note.configure(text="%d%%" % number)
+
+    def set_salute_min(self, value):
+        if value != self.snow.d["salute_min"]:
+            self.snow_save("salute_min", value)
+            self.log("Салют: на донаты от %g ₽" % value if value else "Салют: на любой донат")
+        self.paint_salute_min()
+
+    def own_salute_min(self):
+        text = self.salute_own.get().strip().replace(" ", "").replace(",", ".")
+        if not text:
+            return
+        try:
+            value = float(text)
+        except ValueError:
+            return self.paint_salute_min()
+        if 0 <= value < 1e9:
+            self.set_salute_min(int(value) if value == int(value) else value)
+
+    def paint_salute_min(self):
+        low = self.snow.d["salute_min"]
+        match = [title for title, value in self.salute_sums if value == low]
+        self.salute_seg.set(match[0] if match else "")
+        if match:
+            if self.salute_own.get():
+                self.salute_own.delete(0, "end")
+        elif self.salute_own.get() != "%g" % low:
+            self.salute_own.delete(0, "end")
+            self.salute_own.insert(0, "%g" % low)
+
+    def set_timeout(self, role, value):
+        with self.store.lock:
+            self.snow.d["timeouts"] = dict(self.snow.d["timeouts"], **{role: value})
+        self.store.save()
+        self.log("Новый год: %s - тайм-аут %s" % (dict(SNOW_ROLES)[role], "включён" if value else "выключен"))
 
     def pin_nick(self, role, value):
         value = "" if value.strip() in ("", "никто") else value.strip().lstrip("@")
@@ -4125,7 +4236,7 @@ class App:
                 box.set(nick)
             self.paint(box, text_color=C["muted"] if nick == "никто" else C["text"])
         if not self.bans.logged_in():
-            self.paint(self.snow_twitch, text="● Twitch не подключён: дворник выйдет без тайм-аута",
+            self.paint(self.snow_twitch, text="● Twitch не подключён: персонажи выйдут без тайм-аута",
                        text_color=C["warn"])
         elif not self.snow.can_say():
             self.paint(self.snow_twitch, text="● Twitch подключён. Чтобы программа писала в чат, войдите ещё раз",
@@ -4902,7 +5013,7 @@ class App:
 
     def on_donation(self, source, event):
         name = self.providers[source].name
-        if self.snow.d["salute"]:
+        if self.snow.wants_salute(event["amount"]):
             self.snow.salute(self.store.data["total"] + float(event["amount"] or 0))
         if self.bans.d["enabled"] and event.get("message"):
             threading.Thread(target=self.run_ban_action, args=(event,), daemon=True).start()
