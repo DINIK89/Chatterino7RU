@@ -85,7 +85,7 @@ void main(){
  o=vec4(mix(vec3(.80,.86,.95),vec3(.95,.97,1.),veil)*a,a);
 }`);
 // ---- сугробы ----
-const driftP=prog(FSQ,`in vec2 uv;out vec4 o;uniform sampler2D hm;uniform float M,T;uniform vec2 R;uniform vec4 Y;uniform vec3 F;`+NOISE+`
+const driftP=prog(FSQ,`in vec2 uv;out vec4 o;uniform sampler2D hm;uniform float M,T;uniform vec2 R;uniform vec4 Y;uniform vec3 F,Lc;`+NOISE+`
 float H(float x){return texture(hm,vec2(x,.5)).r*M;}
 void main(){
  float k=R.y/1080., y=(1.-uv.y)*R.y/k, x=uv.x*R.x/k;   // пиксели макета 1920x1080 от низа
@@ -117,6 +117,8 @@ void main(){
  float tw=step(.992,h2(floor(vec2(x,y)/3.)))*pow(max(0.,sin(T*2.+h2(floor(vec2(x,y)/3.)+3.)*60.)),10.);
  col=mix(clamp(col,0.,1.),vec3(1),tw);
  c=vec4(col*a,a)+c*(1.-a);
+ float lk=min(.6,max(Lc.r,max(Lc.g,Lc.b)));      // отсветы салюта
+ c.rgb=c.rgb*(1.-lk*.55)+min(Lc,vec3(.8))*c.a*(.45+.35*smoothstep(M*.5,0.,y));
  o=c;
 }`.replace('void main(){','float h2(vec2 p){return h(p);}\nvoid main(){'));
 
@@ -262,6 +264,7 @@ function drawDrift(front){
  if(!driftOn)return;const U=n=>gl.getUniformLocation(driftP,n);
  gl.useProgram(driftP);gl.bindVertexArray(empty);gl.uniform1i(U('hm'),4);gl.uniform1f(U('M'),MAXD);gl.uniform1f(U('T'),T);gl.uniform2f(U('R'),W,H);
  gl.uniform4f(U('Y'),BUM.yx*SK,BUM.yy*SK,(18+62*BUM.yk)*SK,BUM.yk>0?BUM.ya:0);
+ const lm=Math.max(1,(FLASH[0]+FLASH[1]+FLASH[2])/1.1);gl.uniform3f(U('Lc'),FLASH[0]/lm,FLASH[1]/lm,FLASH[2]/lm);
  gl.uniform3f(U('F'),BUM.cx*SK,135*SK,front?Math.max(.01,BUM.cover*37*SK/.74):0);
  gl.drawArrays(gl.TRIANGLES,0,3);
 }
@@ -762,31 +765,69 @@ function playSnd(name,x,gain,rate){
 }
 addEventListener('pointerdown',()=>{audioInit();if(AC)AC.resume()});     // в обычном браузере звук разрешается после клика
 
-// ---- отрезки со светящимися краями: и искры, и хвосты, и вспышки ----
-const sparkP=prog(`layout(location=0) in vec4 a;layout(location=1) in vec2 w;layout(location=2) in vec4 c;uniform vec2 R;out vec2 q;out vec4 v;flat out vec3 s;
-void main(){vec2 d=a.zw-a.xy;float L=length(d);vec2 ax=L>.001?d/L:vec2(1,0),ay=vec2(-ax.y,ax.x);float m=max(abs(w.x),abs(w.y));
- float u=(gl_VertexID&1)==1?L+m:-m,t=(gl_VertexID>>1)==1?m:-m;vec2 p=a.xy+ax*u+ay*t;q=vec2(u,t);s=vec3(L,w);v=c;gl_Position=vec4(p.x/R.x*2.-1.,1.-p.y/R.y*2.,0,1);}`,
-`in vec2 q;in vec4 v;flat in vec3 s;out vec4 o;void main(){
- float t=s.x>.001?clamp(q.x/s.x,0.,1.):0.,r=mix(s.y,s.z,t),d=length(vec2(q.x-t*s.x,q.y))/max(abs(r),.001);if(d>1.)discard;
- if(r<0.){float a=(1.-d)*(1.-d)*v.a;o=vec4(v.rgb*a,a*.55);return;}                       // мягкая вспышка неба
- float core=smoothstep(.46,.1,d),halo=(1.-d)*(1.-d),a=min(1.,core+halo*.8)*v.a;
- o=vec4(mix(v.rgb,vec3(1),core*.55)*a,a*(.5+.4*core));}`);
-const SPN=60000,spBuf=new Float32Array(SPN*10),spVao=gl.createVertexArray(),spGl=gl.createBuffer();
+// ---- свет фейерверка: всё складывается в HDR-буфер, потом свечение (как на настоящей съёмке) ----
+const sparkP=prog(`layout(location=0) in vec4 a;layout(location=1) in vec3 w;layout(location=2) in vec4 c;uniform vec2 R;out vec2 q;out vec4 v;flat out vec4 s;
+void main(){vec2 d=a.zw-a.xy;float L=length(d);vec2 ax=L>.001?d/L:vec2(1,0),ay=vec2(-ax.y,ax.x);float m=max(w.x,w.y);
+ float cap=w.z>.5&&w.z<1.5?0.:m;                                        // хвосты без скруглений, чтобы не было «бус»
+ float u=(gl_VertexID&1)==1?L+cap:-cap,t=(gl_VertexID>>1)==1?m:-m;vec2 p=a.xy+ax*u+ay*t;q=vec2(u,t);s=vec4(L,w);v=c;gl_Position=vec4(p.x/R.x*2.-1.,1.-p.y/R.y*2.,0,1);}`,
+`in vec2 q;in vec4 v;flat in vec4 s;out vec4 o;uniform float E;void main(){
+ float t=s.x>.001?clamp(q.x/s.x,0.,1.):0.,r=mix(s.y,s.z,t),d=length(vec2(q.x-t*s.x,q.y))/max(r,.001);if(d>1.)discard;
+ float a;if(s.w>1.5)a=(1.-d*d)*(1.-d*d)*(1.-d);else{float k=1.-d;a=smoothstep(.0,.62,k)*.55+k*k*.45;}
+ o=vec4(v.rgb*(v.a*a*E),1);}`);
+const SPN=140000,SPF=11,spBuf=new Float32Array(SPN*SPF),spVao=gl.createVertexArray(),spGl=gl.createBuffer();
 gl.bindVertexArray(spVao);gl.bindBuffer(gl.ARRAY_BUFFER,spGl);gl.bufferData(gl.ARRAY_BUFFER,spBuf.byteLength,gl.DYNAMIC_DRAW);
-[[0,4,0],[1,2,16],[2,4,24]].forEach(([l,n,off])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,40,off);gl.vertexAttribDivisor(l,1)});
+[[0,4,0],[1,3,16],[2,4,28]].forEach(([l,n,off])=>{gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,SPF*4,off);gl.vertexAttribDivisor(l,1)});
 gl.bindVertexArray(null);
 let spN=0;
-function seg(x0,y0,x1,y1,r0,r1,c,a){if(spN>=SPN||a<=.01)return;const j=spN*10;spBuf[j]=x0;spBuf[j+1]=y0;spBuf[j+2]=x1;spBuf[j+3]=y1;spBuf[j+4]=r0;spBuf[j+5]=r1;
- spBuf[j+6]=c[0];spBuf[j+7]=c[1];spBuf[j+8]=c[2];spBuf[j+9]=Math.min(1,a);spN++;}
-function flush(){if(!spN)return;gl.useProgram(sparkP);gl.bindVertexArray(spVao);gl.bindBuffer(gl.ARRAY_BUFFER,spGl);gl.bufferSubData(gl.ARRAY_BUFFER,0,spBuf,0,spN*10);
- gl.uniform2f(gl.getUniformLocation(sparkP,'R'),W,H);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,spN);spN=0;}
-
+// kind: 0 - искра, 1 - кусок хвоста, 2 - мягкое пятно; i - яркость (больше 1 - «пересвет»)
+function seg(x0,y0,x1,y1,r0,r1,c,i,kind){if(spN>=SPN||i<=.008)return;const j=spN*SPF;spBuf[j]=x0;spBuf[j+1]=y0;spBuf[j+2]=x1;spBuf[j+3]=y1;spBuf[j+4]=r0;spBuf[j+5]=r1;spBuf[j+6]=kind;
+ spBuf[j+7]=c[0];spBuf[j+8]=c[1];spBuf[j+9]=c[2];spBuf[j+10]=i;spN++;}
+const dot=(x,y,r,c,i)=>seg(x,y,x,y,r,r,c,i,0),puff=(x,y,r,c,i)=>seg(x,y,x,y,r,r,c,i,2);
+const HDR=!!gl.getExtension('EXT_color_buffer_float'),HS=HDR?1:.3;
+const copyP=prog(FSQ,`in vec2 uv;out vec4 o;uniform sampler2D s;uniform vec2 d;void main(){vec2 p=vec2(uv.x,1.-uv.y);
+ o=(texture(s,p+d*vec2(1,1))+texture(s,p+d*vec2(-1,1))+texture(s,p+d*vec2(1,-1))+texture(s,p+d*vec2(-1,-1)))*.25;}`);
+const blurP=prog(FSQ,`in vec2 uv;out vec4 o;uniform sampler2D s;uniform vec2 d;void main(){vec2 p=vec2(uv.x,1.-uv.y);
+ o=texture(s,p)*.227+(texture(s,p+d*1.385)+texture(s,p-d*1.385))*.316+(texture(s,p+d*3.23)+texture(s,p-d*3.23))*.07;}`);
+const compP=prog(FSQ,`in vec2 uv;out vec4 o;uniform sampler2D a,b,c;uniform float E;void main(){vec2 p=vec2(uv.x,1.-uv.y);
+ vec3 h=(texture(a,p).rgb+texture(b,p).rgb*.8+texture(c,p).rgb*.75)/E;float m=max(h.r,max(h.g,h.b));if(m<.006)discard;
+ float t=1.-exp(-m*1.5);vec3 col=mix(h/m*t,vec3(t),smoothstep(1.3,4.5,m)*.75);                 // самые яркие места белеют
+ o=vec4(col,max(col.r,max(col.g,col.b))*.93);}`);
+let FB=null;
+function mkfbo(w,h){const t=gl.createTexture();gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,t);
+ gl.texImage2D(gl.TEXTURE_2D,0,HDR?gl.RGBA16F:gl.RGBA8,w,h,0,gl.RGBA,HDR?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);
+ for(const[p,v]of[[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,p,v);
+ const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return{t,f,w,h};}
+function targets(){
+ if(FB&&FB.W===W&&FB.H===H)return;
+ if(FB)for(const k of['A','B','B2','C','C2']){gl.deleteTexture(FB[k].t);gl.deleteFramebuffer(FB[k].f)}
+ const q=n=>Math.max(2,Math.round(n));
+ FB={W,H,A:mkfbo(W,H),B:mkfbo(q(W/4),q(H/4)),B2:mkfbo(q(W/4),q(H/4)),C:mkfbo(q(W/12),q(H/12)),C2:mkfbo(q(W/12),q(H/12))};
+}
+function pass(p,src,dst,dx,dy){gl.useProgram(p);gl.bindFramebuffer(gl.FRAMEBUFFER,dst.f);gl.viewport(0,0,dst.w,dst.h);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,src.t);
+ gl.uniform1i(gl.getUniformLocation(p,'s'),6);gl.uniform2f(gl.getUniformLocation(p,'d'),dx,dy);gl.drawArrays(gl.TRIANGLES,0,3);}
+function flush(){
+ if(!spN)return;targets();
+ gl.bindFramebuffer(gl.FRAMEBUFFER,FB.A.f);gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+ gl.useProgram(sparkP);gl.bindVertexArray(spVao);gl.bindBuffer(gl.ARRAY_BUFFER,spGl);gl.bufferSubData(gl.ARRAY_BUFFER,0,spBuf,0,spN*SPF);
+ gl.uniform2f(gl.getUniformLocation(sparkP,'R'),W,H);gl.uniform1f(gl.getUniformLocation(sparkP,'E'),HS);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,spN);spN=0;
+ // свечение: уменьшаем и размываем в двух масштабах
+ gl.disable(gl.BLEND);gl.bindVertexArray(empty);
+ const{A,B,B2,C,C2}=FB;
+ pass(copyP,A,B,1/A.w,1/A.h);pass(blurP,B,B2,1/B.w,0);pass(blurP,B2,B,0,1/B.h);
+ pass(copyP,B,C,1/B.w,1/B.h);pass(blurP,C,C2,1/C.w,0);pass(blurP,C2,C,0,1/C.h);pass(blurP,C,C2,1.6/C.w,0);pass(blurP,C2,C,0,1.6/C.h);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+ gl.useProgram(compP);[[6,A,'a'],[7,B,'b'],[8,C,'c']].forEach(([u,T_,n])=>{gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(gl.TEXTURE_2D,T_.t);gl.uniform1i(gl.getUniformLocation(compP,n),u)});
+ gl.uniform1f(gl.getUniformLocation(compP,'E'),HS);gl.drawArrays(gl.TRIANGLES,0,3);
+ // отвязываем, чтобы в следующем кадре буфер не читал сам себя
+ for(const u of[6,7,8]){gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(gl.TEXTURE_2D,null)}
+}
+const FLASH=[0,0,0];                                   // отсвет на снегу
 const RED=[1,.14,.12],GOLD=[1,.70,.18],GREEN=[.2,1,.32],BLUE=[.22,.5,1],PURPLE=[.72,.25,1],PINK=[1,.3,.62],CYAN=[.15,.95,.95],WHITE=[.93,.96,1],ORANGE=[1,.46,.08];
 const COLORS=[RED,GOLD,GREEN,BLUE,PURPLE,PINK,CYAN,ORANGE];
 const rand=seed=>{let s=(seed>>>0)%2147483646+1;s=s*16807%2147483647;s=s*16807%2147483647;return()=>(s=s*16807%2147483647)/2147483647};
 const noise=n=>{const s=Math.sin(n*127.1)*43758.5453;return s-Math.floor(s)};
 const SHOW_END=12.6,VOLLEY_END=17;
-const TYPES=['ring','palm','crackle','peony','strobe','crossette','heart','double','chrys','star','willow'];
+const TYPES=['ring','palm','crackle','peony','strobe','crossette','heart','brocade','chrys','fish','double','willow','star'];
 let volleys=[];
 // расписание залпа: всё зависит только от seed, поэтому оба слоя рисуют одно и то же
 function makeVolley(delay,seed,small){
@@ -795,41 +836,45 @@ function makeVolley(delay,seed,small){
   rockets.push({x,at,peak,type,col:COLORS[c],col2:COLORS[c2],drift:(r()-.5)*.05,rise:.75+peak*.45,seed:seed*131+rockets.length*977+1,size:1,whistle:r()<.22,state:0,...o});};
  const bag=TYPES.slice();for(let i=bag.length-1;i>0;i--){const j=r()*(i+1)|0;[bag[i],bag[j]]=[bag[j],bag[i]];}
  const side=i=>i%3===0?.05+r()*.2:i%3===1?.75+r()*.2:.34+r()*.32;
- const high=x=>x>.3&&x<.7?.9+r()*.16:.62+r()*.4;      // в середине стоит захват экрана — там взрываются у самого верха и выше
+ const high=x=>x>.3&&x<.7?.8+r()*.17:.56+r()*.34;      // в середине стоит захват экрана — там взрываются у самого верха и выше
  if(!small){
-  [.38,.5,.63].forEach((x,i)=>add(x,i*.45,[.9,1.04,.93][i],['peony','willow','chrys'][i],{prop:true,planted:false,whistle:i===1}));
+  [.38,.5,.63].forEach((x,i)=>add(x,i*.45,[.8,.92,.83][i],['peony','willow','chrys'][i],{prop:true,planted:false,whistle:i===1}));
   for(let i=0;i<17;i++){const x=side(i);add(x,1.7+i*.44+r()*.15,high(x),bag[i%bag.length]);}
   for(let i=0;i<10;i++)add(.05+i*.1+r()*.02,9.3+i*.12,.72+r()*.32,['peony','chrys','double','crackle','ring'][i%5]);   // финал
-  [.2,.5,.8].forEach((x,i)=>add(x,10.9+i*.12,i===1?1.04:.94,'willow',{size:1.3}));
+  [.2,.5,.8].forEach((x,i)=>add(x,10.9+i*.12,i===1?.93:.82,'willow',{size:1.3}));
  }else for(let i=0;i<10;i++){const x=side(i);add(x,i*.32,high(x),bag[i]);}
  return{t:-delay,rockets,finale:small?null:10.2};
 }
 // ---- что разлетается из одной ракеты (скорости в пикселях/с для экрана 1080p) ----
 function burstOf(k){
  const r=rand(k.seed),S=[],C=[],z=k.size;
- const add=o=>S.push({x:0,y:0,born:0,ph:r()*97,k:1.9,g:130,life:1.7,trail:.16,n:4,r:9,c:k.col,c2:null,sw:.55,fx:0,head:1,...o});
- const sphere=(n,f)=>{for(let i=0;i<n;i++){const h=1-2*(i+.5)/n,a=i*2.39996+r()*.5,c=Math.sqrt(1-h*h),m=.9+r()*.2;f(Math.cos(a)*c*m*z,Math.sin(a)*c*m*z,i);}};
+ // gl - сколько блёсток осыпается с каждой звезды
+ const add=o=>{const s={x:0,y:0,born:0,ph:r()*97,k:1.9,g:115,life:1.8,trail:.18,n:5,r:4,c:k.col,c2:null,sw:.55,fx:0,gl:0,wig:0,I:1,...o};S.push(s);return s};
+ const sphere=(n,f)=>{const turn=r()*6.3;for(let i=0;i<n;i++){const h=1-2*(i+.5)/n,a=i*2.39996+turn+r()*.22,c=Math.sqrt(1-h*h),m=.95+r()*.09;f(Math.cos(a)*c*m*z,Math.sin(a)*c*m*z,i);}};
  const tilt=r()*3.14,ct=Math.cos(tilt),st=Math.sin(tilt),rot=(x,y)=>[x*ct-y*st,x*st+y*ct];
+ const pistil=(n,v,c)=>sphere(n,(x,y)=>add({vx:x*v,vy:y*v,c,life:1.3+r()*.5,trail:.1,n:3,r:4.2,fx:1}));
  switch(k.type){
- case'peony':sphere(170,(x,y)=>add({vx:x*590,vy:y*590,life:1.5+r()*.5,trail:.2,r:9,fx:r()<.25?1:0}));break;
- case'double':sphere(130,(x,y)=>add({vx:x*620,vy:y*620,life:1.6+r()*.4,trail:.18,r:8.5}));sphere(70,(x,y)=>add({vx:x*330,vy:y*330,c:k.col2,life:1.9+r()*.4,trail:.14,r:10}));break;
- case'chrys':sphere(150,(x,y)=>add({vx:x*560,vy:y*560,k:1.8,g:115,life:2.2+r()*.5,trail:.55,n:9,r:6.5,c2:k.col2,sw:.45,fx:1}));break;
- case'willow':sphere(120,(x,y)=>add({vx:x*470,vy:y*470,k:1.5,g:165,life:3.1+r()*.9,trail:1.15,n:15,r:5.5,c:GOLD,c2:ORANGE,sw:.65,fx:3,head:.8}));break;
- case'palm':{const n=13;for(let i=0;i<n;i++){const a=i/n*6.283+r()*.2,v=(430+r()*130)*z;add({vx:Math.cos(a)*v,vy:Math.sin(a)*v*.85-150,k:1.5,g:270,life:2.3+r()*.3,trail:.8,n:14,r:15,c:GOLD,fx:3,head:1.3});
-   add({vx:Math.cos(a)*v*.45,vy:Math.sin(a)*v*.4-60,c:k.col,life:1.3,trail:.2,r:8,fx:1});}break;}
- case'ring':{for(let i=0;i<90;i++){const a=i/90*6.283,[x,y]=rot(Math.cos(a)*600*z,Math.sin(a)*240*z);add({vx:x,vy:y,life:1.9,trail:.2,r:10,head:1.2});}
-   sphere(60,(x,y)=>add({vx:x*260,vy:y*260,c:k.col2,life:1.6,trail:.14,r:8,fx:1}));break;}
- case'heart':case'star':{const n=110;for(let i=0;i<n;i++){let x,y;
+ case'peony':sphere(260,(x,y)=>add({vx:x*660,vy:y*660,k:2,life:1.6+r()*.5,trail:.22,n:5,r:4}));pistil(90,270,r()<.5?WHITE:k.col2);break;
+ case'double':sphere(200,(x,y)=>add({vx:x*690,vy:y*690,k:2,life:1.8+r()*.4,trail:.2,r:4}));sphere(130,(x,y)=>add({vx:x*400,vy:y*400,c:k.col2,life:1.9+r()*.4,trail:.16,r:4.4}));pistil(40,140,GOLD);break;
+ case'chrys':sphere(230,(x,y)=>add({vx:x*620,vy:y*620,k:1.8,g:110,life:2.3+r()*.6,trail:.6,n:11,r:2.8,c2:k.col2,sw:.5,gl:2}));pistil(60,200,WHITE);break;
+ case'willow':sphere(210,(x,y)=>add({vx:x*520,vy:y*520,k:1.45,g:150,life:3.4+r()*1.1,trail:1.35,n:18,r:2.3,c:GOLD,c2:ORANGE,sw:.6,fx:3,gl:4,I:.85}));break;
+ case'brocade':sphere(200,(x,y)=>add({vx:x*640,vy:y*640,k:1.9,g:140,life:2.4+r()*.9,trail:.7,n:11,r:2.2,c:r()<.5?[1,.86,.55]:WHITE,fx:3,gl:7,I:.8}));pistil(70,250,k.col);break;
+ case'palm':{const n=12;for(let i=0;i<n;i++){const a=i/n*6.283+r()*.35,v=(480+r()*170)*z;add({vx:Math.cos(a)*v,vy:Math.sin(a)*v*.85-170,k:1.45,g:280,life:2.3+r()*.5,trail:.85,n:20,r:7.5,c:GOLD,c2:ORANGE,sw:.5,fx:3,gl:22,I:1.25});}
+   pistil(110,300,k.col);break;}
+ case'ring':{for(let i=0;i<120;i++){const a=i/120*6.283+r()*.03,m=.96+r()*.08,[x,y]=rot(Math.cos(a)*650*z*m,Math.sin(a)*250*z*m);add({vx:x,vy:y,k:2,life:1.8+r()*.4,trail:.26,n:6,r:4.2,gl:1});}
+   sphere(90,(x,y)=>add({vx:x*240,vy:y*240,c:k.col2,life:1.6,trail:.14,r:3.8,fx:1}));break;}
+ case'heart':case'star':{const n=150;for(let i=0;i<n;i++){let x,y;
     if(k.type==='heart'){const a=i/n*6.283;x=16*Math.sin(a)**3/17;y=-(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))/17;}
-    else{const s=i/n*10,j=s|0,f=s-j,P=q=>{const a=q/10*6.283-1.5708,m=q%2?.45:1.05;return[Math.cos(a)*m,Math.sin(a)*m]},A=P(j),B=P((j+1)%10);x=A[0]+(B[0]-A[0])*f;y=A[1]+(B[1]-A[1])*f;}
-    add({vx:x*600*z,vy:y*600*z,k:2.2,g:55,life:2+r()*.15,trail:.12,r:11,c:k.type==='heart'?(k.col===PINK?PINK:RED):GOLD,head:1.1});}
-   sphere(40,(x,y)=>add({vx:x*150,vy:y*150,c:WHITE,life:1,trail:.1,r:6,fx:1}));break;}
- case'strobe':sphere(120,(x,y)=>add({vx:x*520,vy:y*520,k:2.1,g:80,life:2.4+r()*1,trail:0,n:0,r:13,c:r()<.7?WHITE:k.col,fx:2}));break;
- case'crackle':sphere(90,(x,y,i)=>{add({vx:x*540,vy:y*540,c:GOLD,life:1.15+r()*.25,trail:.3,n:6,r:7});const s=S[S.length-1];
-   for(let j=0;j<3;j++)C.push({s,at:s.life+r()*.75,dx:(r()-.5)*70,dy:(r()-.5)*70,c:r()<.5?WHITE:GOLD,ph:r()*97});});break;
- case'crossette':{const n=26;for(let i=0;i<n;i++){const a=i/n*6.283+r()*.25,v=(330+r()*260)*z,p={vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:.7+r()*.08,trail:.28,n:6,r:12,c:k.col};add(p);
-   const s=S[S.length-1],[x,y]=posOf(s,s.life);
-   for(let j=0;j<4;j++){const b=a+.785+j*1.5708;add({x,y,born:s.life,vx:Math.cos(b)*290,vy:Math.sin(b)*290,c:k.col2,life:1+r()*.2,trail:.3,n:6,r:7.5});}}break;}
+    else{const q=i/n*10,j=q|0,f=q-j,P=m=>{const a=m/10*6.283-1.5708,l=m%2?.46:1.05;return[Math.cos(a)*l,Math.sin(a)*l]},A=P(j),B=P((j+1)%10);x=A[0]+(B[0]-A[0])*f;y=A[1]+(B[1]-A[1])*f;}
+    const m=.965+r()*.07;add({vx:x*640*z*m,vy:y*640*z*m,k:2.2,g:60,life:1.9+r()*.45,trail:.2,n:5,r:4.3,c:k.type==='heart'?(k.col===PINK?PINK:RED):GOLD,fx:1,gl:1});}
+   pistil(60,170,WHITE);break;}
+ case'strobe':sphere(230,(x,y)=>add({vx:x*590,vy:y*590,k:2.1,g:70,life:2.3+r()*1.3,trail:0,n:0,r:4.1,c:r()<.65?WHITE:k.col,fx:2,I:1.5}));pistil(70,230,k.col2);break;
+ case'fish':sphere(110,(x,y)=>add({vx:x*500,vy:y*500,k:1.7,g:60,life:2+r()*.8,trail:.4,n:14,r:3.6,c:r()<.5?k.col:k.col2,wig:9+r()*9,gl:2}));break;
+ case'crackle':sphere(120,(x,y)=>{const s=add({vx:x*590,vy:y*590,c:GOLD,life:1.15+r()*.3,trail:.34,n:7,r:2.8,gl:2});
+   for(let j=0;j<2;j++)C.push({s,at:s.life+r()*.8,dx:(r()-.5)*80,dy:(r()-.5)*80,c:r()<.5?WHITE:GOLD,ph:r()*97});});break;
+ case'crossette':{const n=30;for(let i=0;i<n;i++){const a=i/n*6.283+r()*.3,v=(350+r()*300)*z,p=add({vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:.75+r()*.1,trail:.34,n:8,r:5.5,c:k.col,gl:5,I:1.3});
+   const[x,y]=posOf(p,p.life);
+   for(let j=0;j<4;j++){const b=a+.785+j*1.5708+(r()-.5)*.2;add({x,y,born:p.life,vx:Math.cos(b)*340,vy:Math.sin(b)*340,c:k.col2,life:1+r()*.35,trail:.36,n:8,r:3.6,gl:1});}}break;}
  }
  return{S,C};
 }
@@ -851,8 +896,9 @@ function stepFireworks(dt){
  volleys=volleys.filter(v=>v.t<VOLLEY_END);
 }
 function drawFireworks(){
+ FLASH[0]=FLASH[1]=FLASH[2]=0;
  if(!volleys.length)return;
- const u=H/1080;
+ const u=H/1080,HOT=[1,.93,.78],EMBER=[1,.32,.05],SMOKE=[.55,.57,.66];
  // ракеты персонажей: воткнутые в снег и взлетающие
  sprBegin();
  for(const v of volleys)for(const k of v.rockets){
@@ -860,45 +906,59 @@ function drawFireworks(){
   let x=k.x*W,y=H-18*u;if(k.state)[x,y]=riseAt(k,Math.min(1,(v.t-k.at)/k.rise));
   drawRocket(x/(u*SK),(H-y)/(u*SK));
  }
- // 1. вспышки, освещающие небо (складываются)
- for(const v of volleys)for(const k of v.rockets){
-  const a=v.t-k.at-k.rise;if(a<0||a>.9)continue;const[x,y]=riseAt(k,1),f=1-a/.9;
-  seg(x,y,x,y,-(330+a*420)*u*k.size,-(330+a*420)*u*k.size,k.col,f*f*.5);
-  if(a<.16)seg(x,y,x,y,-150*u,-150*u,WHITE,(1-a/.16)*.9);
- }
- flush();
- // 2. искры и хвосты: берётся самое яркое, чтобы на стыках отрезков не было «бус»
- gl.blendEquation(gl.MAX);
  for(const v of volleys)for(const k of v.rockets){
   const t=v.t-k.at;if(t<0)continue;
-  if(t<k.rise){                                                    // летит вверх
-   let[px,py]=riseAt(k,t/k.rise);seg(px,py,px,py,9*u,9*u,[1,.82,.45],1);
-   for(let j=1;j<=9&&t-j*.035>=0;j++){const tj=t-j*.035,[x,y]=riseAt(k,tj/k.rise),wob=Math.sin(tj*34+k.seed)*3*u*(j/9);
-    seg(px,py,x+wob,y,(5-j*.45)*u,(4.6-j*.45)*u,GOLD,(1-j/10)*(.55+.45*noise(j+Math.floor(t*30)+k.seed%97)));px=x+wob;py=y;}
+  if(t<k.rise){                                                    // летит вверх, сыплет искрами
+   let[px,py]=riseAt(k,t/k.rise);dot(px,py,5.5*u,HOT,2.2);
+   for(let j=1;j<=14&&t-j*.028>=0;j++){const tj=t-j*.028,[x,y]=riseAt(k,tj/k.rise),x2=x+Math.sin(tj*34+k.seed)*2.6*u*(j/14);
+    seg(px,py,x2,y,(3.4-j*.19)*u,(3.2-j*.19)*u,GOLD,(1-j/15)*1.1,1);px=x2;py=y;}
+   for(let j=0;j<46;j++){const te=(j/46)*k.rise,a=t-te;if(a<0||a>.5)continue;const n=noise(k.seed+j),m=noise(k.seed+j*7+3),[x,y]=riseAt(k,te/k.rise);
+    if(noise(j+Math.floor(t*28)+k.seed%89)>.3)dot(x+(n-.5)*60*u*a,y+((m-.3)*40*a+120*a*a)*u,1.7*u,GOLD,(1-a/.5)*1.4);}
    continue;
   }
-  const age=t-k.rise;if(age>6)continue;
-  const B=k.burst||(k.burst=burstOf(k)),[bx,by]=riseAt(k,1);
+  const age=t-k.rise;if(age>8)continue;
+  const B=k.burst||(k.burst=burstOf(k)),[bx,by]=riseAt(k,1),z=k.size;
+  // вспышка в небе и отсвет на снегу
+  if(age<.9){const f=1-age/.9;puff(bx,by,(300+age*520)*u*z,k.col,f*f*f*.55);if(age<.16)puff(bx,by,(45+age*330)*u*z,HOT,(1-age/.16)*1.5);
+   for(let i=0;i<3;i++)FLASH[i]+=k.col[i]*f*f*.42;}
+  // дым, подсвеченный залпом
+  if(age<6){const sm_=Math.min(1,age*2.5)*(1-age/6),lit=Math.max(0,1-age/2.4);
+   for(let j=0;j<6;j++){const n=noise(k.seed+j*13),m=noise(k.seed+j*29),a=n*6.283,d=(40+m*130)*u*z*Math.min(1,.35+age*.5);
+    puff(bx+Math.cos(a)*d+windDir*age*22*u,by+Math.sin(a)*d*.8+age*9*u,(60+m*60+age*16)*u,lit>0?[SMOKE[0]*.4+k.col[0]*lit,SMOKE[1]*.4+k.col[1]*lit,SMOKE[2]*.4+k.col[2]*lit]:SMOKE,sm_*.05);}}
   for(const s of B.S){
-   const q=age-s.born;if(q<0||q>s.life)continue;const f=q/s.life;
-   let a=f<.62?1:(1-f)/.38;
-   if(s.fx===1&&f>.55)a*=noise(s.ph+Math.floor(q*22))<.45?.2:1.25;
-   else if(s.fx===2){a*=(q*7+s.ph)%1<.3&&q>.25?1.3:q<=.25?.8:.04;}
-   const c=s.c2&&f>s.sw?s.c2:s.c,[hx,hy]=posOf(s,q),X=bx+hx*u,Y=by+hy*u,rr=s.r*u*(1-.35*f);
-   seg(X,Y,X,Y,rr*1.35*s.head,rr*1.35*s.head,c,a);
+   const q=age-s.born;if(q>s.life+.8)continue;if(q<0)continue;const f=q/s.life,alive=q<=s.life;
+   const[hx,hy]=posOf(s,Math.min(q,s.life));
+   // блёстки, осыпающиеся с хвоста: живут чуть дольше самой звезды
+   for(let j=0;j<s.gl;j++){const n=noise(s.ph+j*3.17),te=(j+n)/s.gl*s.life*.92,a=q-te,L=.3+n*.55;if(a<0||a>L)continue;
+    const tw=noise(s.ph+j+Math.floor(q*19+j*.37));if(tw<.38)continue;
+    const[x,y]=posOf(s,te),m=noise(s.ph+j*7.7);dot(bx+(x+(n-.5)*34*a+(m-.5)*7)*u,by+(y+(m-.5)*30*a+60*a*a+(n-.5)*7)*u,(1.1+m*.9)*u,a<.12?HOT:s.c,(1-a/L)*tw*1.7);}
+   if(!alive)continue;
+   let i=(f<.6?1:(1-f)/.4)*s.I;
+   if(s.fx===1&&f>.6)i*=noise(s.ph+Math.floor(q*24))<.45?.15:1.7;
+   else if(s.fx===2)i*=q<.3?1:(q*6.5+s.ph)%1<.22?2.2:.03;
+   else if(f>.75)i*=.55+.9*noise(s.ph+Math.floor(q*21));
+   let c=s.c2&&f>s.sw?s.c2:s.c;
+   const hot=Math.max(0,1-q/.28);if(hot>0)c=[c[0]+(HOT[0]-c[0])*hot,c[1]+(HOT[1]-c[1])*hot,c[2]+(HOT[2]-c[2])*hot];
+   let wx=0,wy=0;
+   const at=tj=>{const[x,y]=posOf(s,tj);if(!s.wig)return[bx+x*u,by+y*u];const e=Math.min(1,tj*2)*s.wig,a=tj*15+s.ph;return[bx+(x+Math.sin(a)*e)*u,by+(y+Math.cos(a*1.27)*e)*u]};
+   const[X,Y]=at(q),rr=s.r*u*z*(1-.3*f);
+   dot(X,Y,rr*1.25,c,i*1.9);
    let px=X,py=Y;
-   for(let j=1;j<=s.n;j++){const tj=Math.max(0,q-j*s.trail/s.n),[x,y]=posOf(s,tj),nx=bx+x*u,ny=by+y*u;
-    let al=a*(1-(j-1)/s.n)*.9;if(s.fx===3&&j>3)al*=.45+.75*noise(s.ph+j+Math.floor(q*16));   // золотые хвосты мерцают
-    seg(px,py,nx,ny,rr*(1-(j-1)/s.n*.7),rr*(1-j/s.n*.7),c,al);px=nx;py=ny;if(!tj)break;}
+   for(let j=1;j<=s.n;j++){const tj=Math.max(0,q-j*s.trail/s.n),[nx,ny]=at(tj),a=1-(j-1)/s.n,b=1-j/s.n;
+    let al=i*Math.pow(a,1.5)*.85;if(s.fx===3&&j>2)al*=.35+1.1*noise(s.ph+j+Math.floor(q*14));
+    const cj=j>s.n*.6&&s.fx===3?EMBER:c;
+    seg(px,py,nx,ny,Math.max(.8,rr*(.3+.6*a)),Math.max(.8,rr*(.3+.6*b)),cj,al,1);px=nx;py=ny;if(!tj)break;}
   }
-  for(const c of B.C){const q=age-c.at;if(q<0||q>.13)continue;const[x,y]=posOf(c.s,c.s.life),X=bx+(x+c.dx)*u,Y=by+(y+c.dy)*u,rr=(11-q*50)*u;
-   seg(X-rr,Y,X+rr,Y,rr*.45,rr*.45,c.c,1);seg(X,Y-rr,X,Y+rr,rr*.45,rr*.45,c.c,1);}
+  // треск: каждая точка лопается пучком крошечных искр
+  for(const c of B.C){const q=age-c.at;if(q<0||q>.22)continue;const[x,y]=posOf(c.s,c.s.life),X=bx+(x+c.dx)*u,Y=by+(y+c.dy)*u,f=q/.22;
+   if(f<.3)puff(X,Y,26*u,c.c,(1-f/.3)*1.2);
+   for(let j=0;j<6;j++){const a=noise(c.ph+j)*6.283,v=(14+noise(c.ph+j*5)*30)*u,d=Math.sqrt(f);
+    seg(X+Math.cos(a)*v*d*.55,Y+Math.sin(a)*v*d*.55,X+Math.cos(a)*v*d,Y+Math.sin(a)*v*d,1.3*u,1.3*u,c.c,(1-f)*2,1);}}
  }
  // запалы у воткнутых ракет
  for(const v of volleys)if(v.t>-1.4)for(const k of v.rockets)if(k.planted&&!k.state)
-  for(let i=0;i<7;i++){const x=k.x*W+rnd(-9,9)*u,y=H-rnd(8,30)*u,s=rnd(2,6)*u;seg(x,y,x,y,s,s,[1,.8,.35],rnd(.5,1));}
+  for(let i=0;i<9;i++)dot(k.x*W+rnd(-9,9)*u,H-rnd(8,30)*u,rnd(1.5,4.5)*u,GOLD,rnd(.8,2));
  flush();
- gl.blendEquation(gl.FUNC_ADD);
 }
 // картинка ракеты рисуется один раз
 const rocketTex=gl.createTexture();
